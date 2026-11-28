@@ -1,0 +1,28 @@
+[project]
+name = "harness"
+version = "0.1.0"
+description = "A from-scratch agent harness on the Claude Messages API, built for learning."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "anthropic>=1.1",
+    "pydantic>=2.7",
+]
+
+[project.scripts]
+harness = "harness.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/harness"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

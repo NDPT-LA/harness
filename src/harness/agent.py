@@ -1,0 +1,199 @@
+"""The agent loop - the heart of the harness.
+
+    user task
+       |
+       v
+  +-> call model (system + tools + messages)
+  |      |
+  |      +-- stop_reason == end_turn    -> done
+  |      +-- stop_reason == max_tokens  -> stop (truncated; never run half-written tools)
+  |      +-- stop_reason == refusal     -> stop
+  |      +-- stop_reason == pause_turn  -> append, call again
+  |      +-- stop_reason == tool_use    -> approve + run every tool_use block,
+  |                                        send ALL results in ONE user message
+  +------+
+
+Rules this loop follows (each one is a lesson):
+1. Append the assistant's full `response.content`, not just its text. Thinking
+   blocks and tool_use blocks must go back unchanged.
+2. History is append-only. Never edit earlier messages: it breaks the prompt
+   cache and invalidates preserved thinking.
+3. Every tool_use gets exactly one tool_result with the matching id, even when
+   the tool failed or the user denied it (`is_error: True`).
+4. The loop is bounded (`max_turns`) so a confused model cannot spin forever.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Protocol
+
+from harness.tools.base import ToolRegistry
+from harness.trace import Trace
+
+DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_SYSTEM = (
+    "You are a careful software agent working inside a sandboxed workspace. "
+    "Use the tools to inspect before you change anything. Keep changes minimal, "
+    "verify your work (e.g. run the tests) and finish with a short summary of what you did."
+)
+
+# Approver: (tool_name, tool_input) -> True to allow, False to deny.
+Approver = Callable[[str, dict[str, Any]], bool]
+
+
+def allow_all(_name: str, _input: dict[str, Any]) -> bool:
+    return True
+
+
+class MessagesClient(Protocol):
+    """The slice of `anthropic.Anthropic().beta.messages` the loop uses.
+
+    Tests pass a fake with the same `create(**kwargs)` shape, so the whole loop
+    runs offline without an API key.
+    """
+
+    def create(self, **kwargs: Any) -> Any: ...
+
+
+@dataclass
+class AgentConfig:
+    model: str = DEFAULT_MODEL
+    system: str = DEFAULT_SYSTEM
+    max_tokens: int = 16_000
+    effort: str = "high"  # low | medium | high | xhigh | max (Opus 5.5 defaults to medium)
+    max_turns: int = 30
+    # Server-side refusal fallback: if the model declines, the API re-runs the
+    # request on a fallback model it picks by refusal category.
+    use_fallbacks: bool = True
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+
+    def add(self, u: Any) -> None:
+        if u is None:
+            return
+        self.input_tokens += getattr(u, "input_tokens", 0) or 0
+        self.output_tokens += getattr(u, "output_tokens", 0) or 0
+        self.cache_read_input_tokens += getattr(u, "cache_read_input_tokens", 0) or 0
+        self.cache_creation_input_tokens += getattr(u, "cache_creation_input_tokens", 0) or 0
+
+
+@dataclass
+class RunResult:
+    final_text: str
+    stop_reason: str
+    turns: int
+    usage: Usage
+    messages: list[dict[str, Any]] = field(default_factory=list)
+
+
+class Agent:
+    def __init__(
+        self,
+        client: MessagesClient,
+        tools: ToolRegistry,
+        config: AgentConfig | None = None,
+        approver: Approver = allow_all,
+        trace: Trace | None = None,
+        on_text: Callable[[str], None] | None = None,
+    ):
+        self.client = client
+        self.tools = tools
+        self.config = config or AgentConfig()
+        self.approver = approver
+        self.trace = trace or Trace(None)
+        self.on_text = on_text
+        self.messages: list[dict[str, Any]] = []
+
+    # -- request building -------------------------------------------------
+    def _request(self) -> dict[str, Any]:
+        cfg = self.config
+        req: dict[str, Any] = {
+            "model": cfg.model,
+            "max_tokens": cfg.max_tokens,
+            "system": cfg.system,
+            "tools": self.tools.definitions(),
+            "messages": self.messages,
+            "thinking": {"type": "adaptive"},
+            "output_config": {"effort": cfg.effort},
+            # Auto prompt caching: caches the longest stable prefix each turn.
+            "cache_control": {"type": "ephemeral"},
+        }
+        if cfg.use_fallbacks:
+            req["betas"] = ["server-side-fallback-2026-07-01"]
+            req["fallbacks"] = "default"
+        return req
+
+    # -- tool execution ---------------------------------------------------
+    def _run_tools(self, content: list[Any]) -> list[dict[str, Any]]:
+        results = []
+        for block in content:
+            if getattr(block, "type", None) != "tool_use":
+                continue
+            tool = self.tools.get(block.name)
+            self.trace.log("tool_call", name=block.name, input=block.input)
+            if tool is not None and tool.requires_approval and not self.approver(block.name, block.input):
+                outcome_text, is_error = "The user denied this tool call. Ask or try another approach.", True
+            else:
+                outcome = self.tools.run(block.name, block.input)
+                outcome_text, is_error = outcome.content, outcome.is_error
+            self.trace.log("tool_result", name=block.name, is_error=is_error, content=outcome_text)
+            result = {"type": "tool_result", "tool_use_id": block.id, "content": outcome_text}
+            if is_error:
+                result["is_error"] = True
+            results.append(result)
+        return results
+
+    # -- the loop ---------------------------------------------------------
+    def run(self, task: str) -> RunResult:
+        """Run one user task to completion. Call again to continue the conversation."""
+        self.messages.append({"role": "user", "content": task})
+        self.trace.log("user", content=task)
+        usage = Usage()
+        response = None
+        turns = 0
+
+        while turns < self.config.max_turns:
+            turns += 1
+            response = self.client.create(**self._request())
+            usage.add(getattr(response, "usage", None))
+            self.messages.append({"role": "assistant", "content": response.content})
+            text = _text_of(response.content)
+            self.trace.log("assistant", stop_reason=response.stop_reason, text=text)
+            if text and self.on_text:
+                self.on_text(text)
+
+            if response.stop_reason == "tool_use":
+                self.messages.append({"role": "user", "content": self._run_tools(response.content)})
+                continue
+            if response.stop_reason == "pause_turn":
+                continue
+            # end_turn, max_tokens, refusal, stop_sequence: the turn is over.
+            # On max_tokens/refusal any tool_use block may be cut off, so we do
+            # not execute it. The dangling tool_use must not stay unanswered
+            # in history, so close it out with error results.
+            pending = [b for b in response.content if getattr(b, "type", None) == "tool_use"]
+            if pending:
+                self.messages.append({"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": b.id, "is_error": True,
+                     "content": f"Not executed: turn ended with stop_reason={response.stop_reason}."}
+                    for b in pending
+                ]})
+            break
+        else:
+            self.trace.log("max_turns_reached", turns=turns)
+            return RunResult(_text_of(response.content) if response else "", "max_turns", turns, usage,
+                             self.messages)
+
+        assert response is not None
+        return RunResult(_text_of(response.content), response.stop_reason, turns, usage, self.messages)
+
+
+def _text_of(content: list[Any]) -> str:
+    return "\n".join(b.text for b in content if getattr(b, "type", None) == "text").strip()
