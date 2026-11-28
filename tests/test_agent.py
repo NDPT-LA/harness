@@ -18,7 +18,7 @@ def test_plain_answer(tmp_path):
     req = client.requests[0]
     assert req["model"] == "claude-opus-5-5"
     assert req["thinking"]["type"] == "adaptive"
-    assert {t["name"] for t in req["tools"]} == {"list_dir", "read_file", "grep", "glob", "edit_file",
+    assert {t["name"] for t in req["tools"]} == {"list_dir", "read_file", "grep", "glob", "edit_file", "apply_patch",
                                                 "write_file", "run_shell"}
 
 

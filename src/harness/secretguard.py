@@ -24,7 +24,7 @@ from harness.hooks import HookEvent, HookManager, HookResult
 from harness.sensitivity import Detector, Level
 
 MIN_LEN = 8
-GUARDED = r"edit_file|write_file|run_shell|apply_changes|bg_start|bg_send|mcp__.*"
+GUARDED = r"edit_file|write_file|apply_patch|run_shell|apply_changes|bg_start|bg_send|mcp__.*"
 
 
 class SecretGuard:

@@ -421,7 +421,7 @@ class Agent:
                 self._maybe_escalate(f"{self._consecutive_tool_errors} failed tool calls in a row")
             if call.id in approved_ids and not is_error:
                 changed = [path] if call.name in ("edit_file", "write_file") and path else []
-                if call.name == "apply_changes" and ": " in text:  # "Applied changes_1: a.py, b.py"
+                if call.name in ("apply_changes", "apply_patch") and ": " in text:  # "Patched: a.py, b.py"
                     changed = text.split(": ", 1)[1].splitlines()[0].split(", ")
                 self._files_changed += [p for p in changed if p not in self._files_changed]
             results.append(ToolResult(call.id, text, is_error))

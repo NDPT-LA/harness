@@ -357,6 +357,19 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
             raise ToolError("old_string and new_string are identical")
         text = path.read_text()
         count = text.count(args.old_string)
+        if count == 0 and not args.replace_all:
+            from harness.tools.fuzzy import fuzzy_replace
+
+            new_text, m = fuzzy_replace(text, args.old_string, args.new_string)
+            if new_text is not None:
+                path.write_text(new_text)
+                return with_instructions(
+                    f"Edited {args.path}: 1 replacement at line {m.start + 1} (matched ignoring {m.how.replace('-', ' ')}"
+                    f"{'; replacement re-indented' if m.how == 'indentation' else ''}). Copy old_string "
+                    "exactly next time.", path)
+            if m:
+                raise ToolError(f"old_string not found exactly in {args.path}, and it matches {m} places when "
+                                "whitespace is ignored. Add surrounding lines to make it unique.")
         if count == 0:
             raise ToolError(f"old_string not found in {args.path}. Read the file and copy the text exactly, "
                             "including indentation.")
@@ -439,6 +452,9 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
     registry.register(Tool(
         "write_file", "Create a new file or completely overwrite one. For small changes to an existing file "
         "use edit_file.", WriteFileInput, write_file, requires_approval=True, trusted_output=True))
+    from harness.tools.patch import apply_patch_tool
+
+    registry.register(apply_patch_tool(workspace))
     registry.register(Tool(
         "run_shell", "Run a shell command in the workspace and return exit code, stdout and stderr.",
         RunShellInput, run_shell, requires_approval=True))

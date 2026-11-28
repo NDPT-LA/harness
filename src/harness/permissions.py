@@ -88,7 +88,7 @@ DEFAULT_TAINTED_RULES: list[Rule] = [
 
 
 MODES = ("default", "auto-edit", "plan", "yolo")
-EDIT_TOOLS = {"edit_file", "write_file"}
+EDIT_TOOLS = {"edit_file", "write_file", "apply_patch"}
 
 
 def rules_from_config(entries: list[dict[str, Any]]) -> list[Rule]:

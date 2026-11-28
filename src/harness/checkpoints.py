@@ -23,7 +23,7 @@ from pathlib import Path
 from harness.hooks import HookEvent, HookResult
 from harness.tools.builtin import SKIP_DIRS
 
-MUTATING_TOOLS = ("edit_file", "write_file", "run_shell", "apply_changes", "bg_start", "bg_send")
+MUTATING_TOOLS = ("edit_file", "write_file", "apply_patch", "run_shell", "apply_changes", "bg_start", "bg_send")
 
 
 @dataclass
