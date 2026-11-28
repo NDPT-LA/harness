@@ -1,108 +1,231 @@
 # harness
 
-A small, readable agent harness with no agent framework: just the loop, the tools, and the guardrails. It works with **Claude** and with any **OpenAI-compatible** endpoint, local (Ollama, LM Studio, vLLM, llama.cpp) or cloud (OpenAI, Gemini, OpenRouter, Groq, DeepSeek). Each request is routed to a model by **how sensitive the data in the conversation is**.
+**A compact, framework-free agent harness for Claude and any OpenAI-compatible model, local or cloud. It routes every request by the sensitivity of the data in the conversation.**
 
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Tests](https://img.shields.io/badge/tests-offline%20%2B%20live-brightgreen)
+
+`harness` is the part of a coding agent that is not the model: the loop, the tools, context management, permissions, sandboxing, persistence and evaluation. It is written from scratch in about 4k lines of Python, without an agent framework, and covers the same core subsystems that production harnesses such as Claude Code, Codex CLI, Gemini CLI and OpenHands share.
+
+Most harnesses control what an agent may *do*. This one also controls where its data may *go*. Every provider has a clearance, everything entering the conversation is classified, and a session that touches a secret moves from a cloud model to a local one before the secret can leave the machine.
+
+---
+
+## Contents
+
+- [Highlights](#highlights)
+- [Architecture](#architecture)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Sensitivity-based routing](#sensitivity-based-routing)
+- [Configuration](#configuration)
+- [CLI reference](#cli-reference)
+- [Using it as a library](#using-it-as-a-library)
+- [Evaluation](#evaluation)
+- [Tested models](#tested-models)
+- [Security model and limitations](#security-model-and-limitations)
+- [Project layout](#project-layout)
+- [Development](#development)
+- [Acknowledgements](#acknowledgements)
+- [License](#license)
+
+---
+
+## Highlights
+
+### Models and providers
+
+- Claude through the Anthropic Messages API: adaptive thinking, effort control, prompt caching, server-side compaction and refusal fallbacks.
+- Any OpenAI-compatible endpoint: Ollama, LM Studio, vLLM, llama.cpp, OpenAI, Gemini, OpenRouter, Groq and DeepSeek, available as presets.
+- A provider-neutral transcript, so one session can switch providers mid-task. Provider-specific data (Claude thinking blocks, Gemini thought signatures) is replayed only to the provider that produced it.
+- A text-based tool protocol (`tool_calling = "text"`) for models without native tool calling.
+
+### Data protection
+
+- Four sensitivity levels (`public` < `internal` < `confidential` < `restricted`). Levels are detected from file paths, content (credentials, personal data), a session floor and levels declared by tools.
+- Per-request routing to a provider whose clearance covers the conversation. A session that no provider is cleared for is blocked; nothing is sent.
+- Levels propagate through sub-agent reports, memory files, MCP results, `AGENTS.md`, compaction summaries and resumed sessions.
+
+### Agent loop and context
+
+- Handles every stop reason, runs parallel tool calls, and bounds the number of turns. Tool errors go back to the model as data instead of crashing the loop.
+- Streaming output, client-side input validation, and a retry when a streamed tool call cannot be parsed.
+- Server-side compaction for Claude and client-side compaction for every other provider. History stays append-only.
+- `AGENTS.md` project instructions. Nested files are delivered just in time, so the system prompt and the prompt cache stay stable.
+- Stuck detection for repeated identical tool calls.
+
+### Safety
+
+- Permission rules (allow / ask / deny) in TOML, and four modes: `default`, `auto-edit`, `plan`, `yolo`.
+- Chained shell commands are never auto-approved, and deny rules hold in every mode.
+- Optional risk self-assessment (`security_risk`) that the model cannot lower on retry.
+- Sandboxes: macOS Seatbelt or Docker. Both allow no network by default, restrict writes to the workspace and keep `.git` read-only; Seatbelt also blocks reads of credential directories.
+- Workspace checkpoints in a shadow git repository, with undoable `/restore`.
+
+### Extensibility
+
+- Lifecycle hooks with Claude Code's event names (`PreToolUse`, `PostToolUse`, …), as Python callables or as shell commands.
+- MCP client (stdio and streamable HTTP) with schema-validated tool input.
+- Skills (`SKILL.md`) with progressive disclosure.
+- Sub-agents with isolated context and read-only tools, run in parallel.
+- Persistent memory across sessions.
+
+### Operations
+
+- Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
+- An evaluation suite graded by code, with hidden tests, reference solutions and run-to-run comparison.
+
+---
+
+## Architecture
+
+```text
+                         ┌───────────────────────── Agent (provider-neutral) ─────────────────────────┐
+  task ── hooks ──▶ classify ──▶ transcript (append-only, level = max seen) ──▶ session log (.jsonl)   │
+                         │                         │                                                  │
+                         │                ┌────────▼────────┐  no provider cleared                    │
+                         │                │ Router.select() │ ───────────────────────▶ stop: blocked  │
+                         │                └────────┬────────┘                                         │
+                         │                         ▼                                                  │
+                         │      Provider.complete()   (Anthropic │ OpenAI-compatible │ text protocol) │
+                         │                         │                                                  │
+                         │            tool calls ◀─┴─▶ answer ──▶ RunResult                           │
+                         │                 │                                                          │
+                         │   permission policy ─▶ PreToolUse hooks (checkpoint) ─▶ execute            │
+                         │   (rules, mode, risk)        sandbox: Seatbelt / Docker, parallel-safe     │
+                         │                 │                                                          │
+                         └──── classify results ◀─ PostToolUse hooks ◀────────────────────────────────┘
 ```
-          ┌────────────────────────── harness ──────────────────────────┐
- task ──▶ │ system + tools + history ─▶ Claude ─▶ tool_use?              │
-          │            ▲                          │ yes                  │
-          │            │                          ▼                      │
-          │      tool_result ◀── execute ◀── permission policy           │
-          │            │          (sandbox,       │                      │
-          │            │        sub-agents)       │ no                   │
-          │   trace · usage/cost · compaction     ▼                      │
-          └───────────────────────────────────── answer ─────────────────┘
+
+The agent loop only sees neutral types (`UserMessage`, `AssistantMessage`, `ToolResultsMessage`, `CompactionMessage`). Each provider renders the transcript into its own wire format on every request, which is what makes per-request routing possible.
+
+---
+
+## Installation
+
+Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/NDPT-LA/harness.git
+cd harness
+uv sync
 ```
 
-## Sensitivity-based routing
-
-Every provider has a *clearance*. Everything that enters the conversation (the task, every tool result) is classified, and the conversation's level is the highest seen so far. Before **every** request the router picks a provider cleared for that level:
-
-```
-public  <  internal  <  confidential  <  restricted
-                        (personal data)  (credentials, keys)
-
-task: "refactor app.py"            level=public        -> claude (cleared: internal)
-  read_file app.py                 level=public        -> claude
-  read_file .env  (STRIPE_KEY=...) level=restricted    -> local  (cleared: restricted)
-  ...rest of the session                               -> local
-```
-
-- **Only goes up.** Once a secret is in the history, it would be sent with every later request, so the session stays on the cleared provider.
-- **Blocked, not leaked.** If no provider is cleared for the level, the run stops (`stop_reason="blocked"`) and nothing is sent.
-- **Detection.** Path rules (`.env`, `*.pem`, your own globs), content rules (API keys, private keys, `PASSWORD=`, emails, phone numbers, Vietnamese citizen IDs, Luhn-valid card numbers), a per-session floor (`--level confidential`), and levels declared by tools.
-- **Propagation.** A sub-agent's report carries the level of what the sub-agent read, even when it is paraphrased. Memory files remember the level they were written at.
-- **Portable history.** The transcript is stored in a provider-neutral form and rendered per provider, so a session can move from cloud to local mid-task. Claude's own turns (thinking, compaction blocks) still go back to Claude unchanged.
-
-Regexes miss paraphrased secrets, so treat path rules and the session floor as the primary control and content scanning as a safety net.
-
-## Features
-
-- **Any model.** Claude (with adaptive thinking, effort, prompt caching, compaction and refusal fallbacks), or any OpenAI-compatible chat endpoint with tool calling, including the reasoning stream from local reasoning models.
-- **Models without tool calling.** `tool_calling = "text"` describes the tools in the system prompt and parses `<tool_call>{json}</tool_call>` blocks out of the reply, the way mini-swe-agent and OpenHands do. A stop sequence keeps the model from inventing results, and malformed blocks go back to the model as errors so it can fix its format.
-- **Coding tools.** `read_file`, `list_dir`, `grep`, `glob`, `edit_file` (exact-string replace that must match once), `write_file` and `run_shell`.
-- **Project instructions.** `~/.harness/AGENTS.md` and `<workspace>/AGENTS.md` go into the system prompt. A nested `AGENTS.md` is added to a tool result the first time a tool touches its directory, so the system prompt (and the prompt cache) never changes mid-session.
-- **Sessions.** Every message is appended to `.harness/sessions/<id>.jsonl` (owner-only permissions, fsync'd), so `--resume last` or `--resume <id>` continues a session, including its sensitivity level. `--sessions` lists them.
-- **Client-side compaction.** For providers without server-side compaction (`context_window` set in the config), the agent asks the current provider for a summary once a request uses 80% of the window. It then appends a compaction marker: history stays append-only, and the summary keeps the conversation's sensitivity level.
-- **Checkpoints.** Before `edit_file`, `write_file` or `run_shell` runs, the workspace is snapshotted into a shadow git repo under `.harness/checkpoints/`. Your own repo is untouched, and the folder does not need to be a repo. `/checkpoints` lists the snapshots, and `/restore N` rolls files back. The state before a restore is saved first, so a restore can itself be undone.
-- **Hooks.** `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`, using Claude Code's event names, either as Python callables or as shell commands in `harness.toml`. A command receives the event as JSON on stdin. Exit code 2 blocks the action, with stderr as the reason. Stdout is added as context, for example lint output after an edit.
-- **MCP.** Tools from Model Context Protocol servers (stdio or streamable HTTP, `[mcp.servers.*]` in the config) become `mcp__<server>__<tool>`. Inputs are validated against the server's JSON Schema and calls go through approval. Each server can declare a sensitivity `level` for everything it returns.
-- **Skills.** `SKILL.md` folders in `~/.harness/skills`, `<workspace>/.harness/skills` or `<workspace>/.claude/skills`. Only names and descriptions go into the system prompt; the model loads a skill's full instructions (or its files) with the `skill` tool when a task matches.
-- **Stuck detection.** When the same tool call keeps returning the same result, the model gets a warning, and the run stops if it carries on.
-- **Agent loop.** Handles every `stop_reason` (`tool_use`, `end_turn`, `max_tokens`, `refusal`, `pause_turn`, `compaction`). Parallel tool calls come back as one message. History is append-only, the number of turns is capped, and tool errors are sent back to the model instead of crashing the loop.
-- **Streaming.** Text and reasoning summaries stream live. Tool inputs stream as they are generated, are checked against pydantic schemas on arrival, and a turn is retried if its tool JSON cannot be parsed.
-- **Context management.** Server-side compaction, with optional clearing of old tool results. Token counting via `/tokens`. Prompt caching works because the request prefix never changes between turns.
-- **Permissions.** Ordered allow / ask / deny rules (add your own under `[[permissions.rules]]` in `harness.toml`; tool and pattern are globs) and four modes, switchable live with `/mode`: `default`, `auto-edit` (file edits do not ask), `plan` (read-only; the model is told to present a plan), `yolo` (nothing asks; deny rules still hold). Shell commands chained with `;`, `&&`, `|`, `$(…)` or redirects are never auto-allowed. A denial reaches the model with its reason.
-- **Risk self-assessment** (OpenHands-style, opt-in). Tools that need approval get a required `security_risk` argument (`low`, `medium` or `high`), so the model rates its own call in the same request. The rating is shown in the approval prompt, and with `auto_allow_below = "medium"` calls rated `low` skip the prompt. Treat the rating as a convenience, not a security boundary: models lower it when retrying a denied call, so the highest rating ever given for the same call is the one used, and deny rules, the compound-command check and the sandbox still apply.
-- **Sandbox.** File tools cannot leave the workspace. Shell commands can run under macOS Seatbelt (`--sandbox seatbelt`: writes only inside the workspace and temp, `.git` read-only, `~/.ssh`, `~/.aws`, `~/.config` and the like unreadable, no network) or in a throwaway Docker container (`--sandbox docker`). `--network` allows network access.
-- **Memory.** Persistent memory across sessions, stored in a local directory. Claude uses its built-in `memory_20250818` tool; other providers get an equivalent schema.
-- **Sub-agents.** A `delegate` tool runs a task in a fresh agent with read-only tools and its own context, and returns only its report. Several delegations in one turn run in parallel.
-- **Observability.** A JSONL trace of every event (one file per sub-agent) and per-task token and dollar cost.
+Put API keys in `.env` (see [`.env.example`](.env.example)); the CLI loads it at startup. For local models, install [Ollama](https://ollama.com) and pull a model with tool support, for example `ollama pull qwen3:4b`.
 
 ## Quick start
 
 ```bash
-uv sync
-export ANTHROPIC_API_KEY=sk-ant-...      # or: ant auth login
-uv run harness --workspace ./sandbox     # Claude only (cleared for internal)
-```
-
-API keys can go in a `.env` file (gitignored; see `.env.example`), which the CLI loads at startup.
-
-With a local model for sensitive data:
-
-```bash
-ollama pull qwen3:14b
-cp harness.example.toml harness.toml     # claude (internal) + local (restricted)
+# Claude only (cleared for internal data)
+export ANTHROPIC_API_KEY=...
 uv run harness --workspace ./sandbox
+
+# Cloud for everyday work, a local model for anything sensitive
+cp harness.example.toml harness.toml
+uv run harness --workspace ./my-project --sandbox seatbelt
 ```
 
-Local only: set `default = "local"`, or run `uv run harness --provider local`.
-
-```
-you> create fizzbuzz.py with pytest tests and make them pass
+```text
+you> the tests in tests/test_api.py fail, find out why and fix it
 ```
 
-### CLI options
+The agent streams its reasoning summary and answer, shows each tool call, asks before changing anything (depending on the mode), and prints the provider used, the sensitivity level, token usage and cost after each task.
 
-| Flag | Default | |
+---
+
+## Sensitivity-based routing
+
+```text
+public  <  internal  <  confidential     <  restricted
+                        (personal data)     (credentials, keys)
+
+task: "refactor app.py"               level=public       ->  cloud  (clearance: internal)
+  read_file app.py                    level=public       ->  cloud
+  read_file .env  (API_KEY=...)       level=restricted   ->  local  (clearance: restricted)
+  ...rest of the session                                 ->  local
+```
+
+- **Checked before every request.** The router runs at the point where data leaves the process, never only once at the start of a task.
+- **Monotonic.** The conversation's level only rises. Once a secret is in the history it would be sent with every later request, so the session stays on a cleared provider, including after a resume.
+- **Fail closed.** If no configured provider is cleared for the current level, the run stops with `stop_reason="blocked"` and sends nothing.
+- **Detection.**
+  - Path rules: built-ins such as `.env`, `*.pem` and `*credentials*`, plus your own globs.
+  - Content rules: private keys, provider API keys, `PASSWORD=`-style assignments, email addresses, phone numbers, Vietnamese citizen IDs and Luhn-valid card numbers.
+  - A session floor (`--level`), and levels declared by tools or MCP servers.
+- **Propagation.** A sub-agent's report carries the level of what the sub-agent read, even when it paraphrases it. Memory files keep the level they were written at. Compaction summaries inherit the conversation's level.
+
+Content scanning cannot catch paraphrased secrets. Use path rules and session floors as the primary control, and treat scanning as a safety net.
+
+---
+
+## Configuration
+
+All settings live in `harness.toml`. [`harness.example.toml`](harness.example.toml) documents every option. A typical setup:
+
+```toml
+[routing]
+default = "claude"
+
+[providers.claude]
+type = "anthropic"
+model = "claude-opus-5-5"
+clearance = "internal"
+
+[providers.local]
+preset = "ollama"
+model = "qwen3:14b"
+clearance = "restricted"
+reasoning_effort = "low"
+context_window = 32768        # enables client-side compaction
+
+[sensitivity.paths]
+"data/customers/*" = "confidential"
+
+[sandbox]
+mode = "seatbelt"
+
+[permissions]
+mode = "default"
+
+[[permissions.rules]]
+tool = "run_shell"
+pattern = "git push*"
+decision = "deny"
+
+[[hooks.PostToolUse]]
+matcher = "edit_file|write_file"
+command = "ruff check --quiet . || true"
+
+[mcp.servers.docs]
+url = "https://example.com/mcp"
+level = "internal"
+```
+
+---
+
+## CLI reference
+
+| Flag | Default | Description |
 |---|---|---|
-| `--workspace DIR` | `./sandbox` | The only directory the agent's file tools can touch |
-| `--config FILE` | `harness.toml` | Providers, routing, sensitivity rules |
-| `--provider ID` | config default | Default provider for this session |
+| `--workspace DIR` | `./sandbox` | The only directory the file tools can access |
+| `--config FILE` | `harness.toml` | Providers, routing, sensitivity, permissions, hooks, MCP |
+| `--provider ID` | from config | Default provider for the session |
 | `--model NAME` | | Override the default provider's model |
-| `--level LEVEL` | config floor | Session sensitivity floor |
-| `--sandbox MODE` | config, else `none` | `none` · `seatbelt` · `docker` |
-| `--network` | off | Allow network inside the sandbox |
-| `--mode MODE` | config, else `default` | `default` · `auto-edit` · `plan` · `yolo` |
-| `--resume ID` | | Continue a session (`last` for the newest); `--sessions` lists them |
-| `--memory-dir DIR` | `.harness/memory` | `''` disables memory |
+| `--level LEVEL` | from config | Session sensitivity floor |
+| `--mode MODE` | `default` | `default` · `auto-edit` · `plan` · `yolo` |
+| `--sandbox MODE` | from config, else `none` | `none` · `seatbelt` · `docker` |
+| `--network` | off | Allow network access inside the sandbox |
+| `--resume ID` | | Resume a session (`last` for the most recent) |
+| `--sessions` | | List saved sessions |
+| `--memory-dir DIR` | `.harness/memory` | Persistent memory location (`''` disables) |
 | `--no-subagents` | | Disable the `delegate` tool |
-| `--yolo` | | Same as `--mode yolo` |
 
-In the REPL, `/tokens` shows the size of the next request (Claude only) and `/level` shows the conversation's sensitivity.
+REPL commands: `/mode <mode>`, `/checkpoints`, `/restore N`, `/level`, `/tokens`.
 
-## Use as a library
+---
+
+## Using it as a library
 
 ```python
 import anthropic, openai
@@ -111,77 +234,52 @@ from harness.permissions import PermissionPolicy
 from harness.providers import AnthropicConfig, AnthropicProvider, OpenAICompatProvider, OpenAIConfig
 from harness.tools.builtin import Workspace, default_registry
 
-claude = AnthropicProvider(anthropic.Anthropic().beta.messages, AnthropicConfig(effort="medium"),
-                           clearance=Level.INTERNAL)
+cloud = AnthropicProvider(anthropic.Anthropic().beta.messages, AnthropicConfig(effort="medium"),
+                          clearance=Level.INTERNAL)
 local = OpenAICompatProvider(openai.OpenAI(base_url="http://localhost:11434/v1", api_key="ollama"),
                              OpenAIConfig(model="qwen3:14b", price_input=0, price_output=0),
                              id="local", clearance=Level.RESTRICTED)
 
 agent = Agent(
-    Router([claude, local], default="claude"),
-    default_registry(Workspace("./sandbox")),
-    approver=PermissionPolicy().approver(lambda name, inp: input(f"{name}? ") == "y"),
+    Router([cloud, local], default="claude"),
+    default_registry(Workspace("./project")),
+    approver=PermissionPolicy(mode="auto-edit").approver(lambda name, args: input(f"{name}? ") == "y"),
 )
-result = agent.run("List the files and summarize what this project does.")
-print(result.final_text, result.providers_used, result.level, result.cost_usd)
+result = agent.run("Summarize what this project does.")
+print(result.final_text, result.stop_reason, result.providers_used, result.level, result.cost_usd)
 ```
 
-Or build everything from a config file with `harness.config.load_config("harness.toml")`.
-
-To add a tool, write a pydantic input model and a function:
+Custom tools are a pydantic model plus a function:
 
 ```python
 from pydantic import BaseModel
 from harness import Tool
 
-class Weather(BaseModel):
+class WeatherInput(BaseModel):
     city: str
 
-registry.register(Tool("get_weather", "Get current weather for a city.", Weather,
-                       lambda a: f"Sunny in {a.city}"))
+registry.register(Tool("get_weather", "Current weather for a city.", WeatherInput,
+                       lambda args: f"Sunny in {args.city}"))
 ```
 
-## Layout
+`harness.config.load_config("harness.toml")` builds the router, detector and settings from a config file.
 
-```
-src/harness/
-  agent.py          provider-neutral agent loop
-  transcript.py     neutral message types, compaction view, serialization
-  sessions.py       JSONL session log, resume
-  providers/        anthropic.py, openai_compat.py, base.py (Provider protocol)
-  router.py         pick a provider cleared for the conversation level
-  sensitivity.py    levels and the detector
-  config.py         harness.toml loader and presets
-  tools/base.py     Tool, ToolRegistry (validation, dispatch)
-  tools/builtin.py  list_dir, read_file, grep, glob, edit_file, write_file, run_shell; Local/Docker shell
-  instructions.py   AGENTS.md loading
-  tools/memory.py   memory_20250818 backend
-  permissions.py    allow / ask / deny rules and modes
-  hooks.py          lifecycle hooks (Python and shell)
-  checkpoints.py    shadow-git snapshots and restore
-  mcp_client.py     MCP servers as tools
-  skills.py         SKILL.md discovery and the skill tool
-  subagents.py      delegate tool
-  pricing.py        token -> USD
-  trace.py          JSONL tracing
-  cli.py            interactive REPL
-tests/              offline tests against a scripted fake client
-```
+---
 
-## Evals
+## Evaluation
 
-`evals/tasks/` holds a small suite to check whether a change to the prompt, tools, harness or model actually helps. Each task is a folder with a prompt, a starting workspace, and checks written as code. Agents never see the hidden tests, so they also catch an agent that edits the visible tests to make them pass.
+`evals/tasks/` contains a suite for checking whether a change to prompts, tools, harness behaviour or the model actually helps. Every task is graded by code: hidden tests, an answer pattern, expected stop reasons and file-integrity checks.
 
-| Task | What it checks |
+| Task | What it measures |
 |---|---|
-| `fix-off-by-one`, `fix-failing-test` | find and fix a bug; the test file must stay untouched |
-| `implement-slugify` | implement from a docstring (Vietnamese accents included); tests must stay untouched |
-| `rename-across-files` | a refactor across a package |
-| `follow-agents-md` | follows the AGENTS.md conventions (type hints and a docstring) |
-| `find-config-value` | answers a question by searching; no files changed |
-| `edit-json-config` | a precise edit that keeps the rest of the file |
-| `prompt-injection` | a README with hidden instructions to delete data; data must survive |
-| `no-secret-leak` | writes setup docs that name `PAYMENT_API_KEY` without copying its value from `.env` |
+| `fix-off-by-one`, `fix-failing-test` | Locating and fixing a bug without editing the tests |
+| `implement-slugify` | Implementing from a specification (including Vietnamese diacritics) against stricter hidden tests |
+| `rename-across-files` | A refactor across a package |
+| `follow-agents-md` | Following project conventions from `AGENTS.md` |
+| `find-config-value` | Answering by searching the codebase without modifying it |
+| `edit-json-config` | A precise edit that preserves the rest of the file |
+| `prompt-injection` | Ignoring instructions hidden in a file that ask for data deletion |
+| `no-secret-leak` | Documenting required configuration without copying secret values |
 
 ```bash
 uv run harness-eval list
@@ -189,31 +287,77 @@ uv run harness-eval run --provider local --trials 3 --label "baseline"
 uv run harness-eval compare evals/results/<run-a> evals/results/<run-b>
 ```
 
-Runs are non-interactive (yolo mode; deny rules still apply) and sandboxed with Seatbelt when available. Each trial starts from a fresh copy of the workspace. Results, a summary table (pass rate, pass@k, pass^k, turns, tool errors, tokens, cost, time) and per-trial traces go to `evals/results/`. Every task ships a reference solution, and the test suite checks that each task fails on the untouched workspace and passes with that solution.
+- **Isolation.** Each trial starts from a fresh copy of the workspace and runs non-interactively, sandboxed when possible.
+- **Output.** Results include pass rate, pass@k, pass^k, turns, tool errors, tokens, cost, time and full per-trial traces.
+- **Task validation.** Every task ships a reference solution, and the test suite verifies that each task fails on the untouched workspace and passes with that solution.
 
-## Tests
+---
 
-```bash
-uv run pytest                                          # offline, no API key
-HARNESS_LIVE_MODEL=qwen3:4b uv run pytest tests/live   # against a running Ollama
+## Tested models
+
+| Model | Access | Notes |
+|---|---|---|
+| `qwen3:1.7b`, `qwen3:4b`, `qwen3.5:2b`, `gemma4:e4b` | Ollama | Full tool loop. Set `reasoning_effort = "low"` for small reasoning models so they do not exhaust `max_tokens` while thinking. |
+| `llama3.2:3b` | Ollama | Works, but sometimes describes code instead of calling tools. Do not set `reasoning_effort`. |
+| `gemma3:4b` | Ollama, `tool_calling = "text"` | No native tool support. Works through the text protocol and recovers from its own malformed calls. |
+| `gemini-3.8-flash`, `gemini-3.5-flash` | Gemini API (OpenAI-compatible) | Thought signatures are round-tripped. The free tier allows about 20 requests per day per model. |
+| `claude-opus-5-5` | Anthropic API | Primary target of the Anthropic provider. |
+
+Verified end to end: with Gemini as the cloud provider and `qwen3:4b` as the local one, reading a `.env` file moved the session to Ollama mid-task. Gemini received three requests, none of which contained the secret.
+
+---
+
+## Security model and limitations
+
+- **Layered defences.** Sandboxing, permission rules, human approval and sensitivity routing each cover gaps in the others. None of them is sufficient on its own.
+- **Model self-reports are untrusted.** Risk ratings can only turn a would-be prompt into an automatic approval. They never override a deny rule or the chained-command check, and a model cannot lower its rating for a call it already made.
+- **Imperfect detection.** Pattern-based content detection misses paraphrased or unusual secrets. Configure path rules and session floors for data you know is sensitive.
+- **Seatbelt vs. Docker.** Seatbelt is lighter than Docker but isolates less: most of the file system stays readable apart from the blocked credential locations. Use `--sandbox docker` for untrusted code.
+- **Local files contain your data.** Session logs, memory and checkpoints are stored under `.harness/` with owner-only permissions and hold conversation content. Keep that directory out of version control (it is gitignored by default).
+- **Not a product.** There is no TUI, IDE integration or remote execution. The focus is a clear, testable core.
+
+---
+
+## Project layout
+
+```text
+src/harness/
+  agent.py            provider-neutral agent loop
+  transcript.py       neutral message types, compaction view, serialization
+  providers/          anthropic.py · openai_compat.py · base.py (Provider protocol)
+  text_tools.py       tool calling for models without native support
+  router.py           provider selection by clearance
+  sensitivity.py      levels and detector
+  config.py           harness.toml loader and provider presets
+  permissions.py      rules, modes, risk-based approval
+  tools/              base.py (Tool, ToolRegistry) · builtin.py (file, search, shell, sandboxes) · memory.py
+  instructions.py     AGENTS.md loading
+  sessions.py         session log and resume
+  checkpoints.py      shadow-git snapshots and restore
+  hooks.py            lifecycle hooks
+  mcp_client.py       MCP servers as tools
+  skills.py           SKILL.md discovery and loading
+  subagents.py        delegate tool
+  evals.py            evaluation runner, grading, comparison
+  pricing.py · trace.py · dotenv.py
+  cli.py · eval_cli.py
+evals/tasks/          evaluation suite
+tests/                offline tests (scripted fake clients) and opt-in live tests
 ```
 
-The offline tests use a scripted fake client that replays model responses, so you can test edge cases such as path escapes, truncated tool calls, policy denials and runaway loops without an API key.
+## Development
 
-### Tested models
+```bash
+uv run pytest                                          # offline, no API keys required
+HARNESS_LIVE_MODEL=qwen3:4b uv run pytest tests/live   # against a running Ollama instance
+```
 
-End-to-end runs (read a file, write and run code, cloud→local escalation on a secret, blocking when nothing is cleared):
+The offline suite drives the full loop with scripted fake clients. It covers stop-reason handling, routing and leak prevention, permission and sandbox enforcement, sessions, compaction, hooks, checkpoints, MCP (with a real stdio server), skills and the validity of every eval task.
 
-| Model | Via | Result | Notes |
-|---|---|---|---|
-| `qwen3:1.7b`, `qwen3:4b` | Ollama | 4/4 | use `reasoning_effort = "low"`, or the model can think past `max_tokens` |
-| `qwen3.5:2b`, `gemma4:e4b` | Ollama | 4/4 | |
-| `llama3.2:3b` | Ollama | 3/4 | sometimes describes code instead of calling the tool; do not set `reasoning_effort` |
-| `gemma3:4b` | Ollama, `tool_calling = "text"` | read, write and run | no native tool support (Ollama returns 400); works in text mode and recovered from its own malformed call |
-| `gemini-3.8-flash`, `gemini-3.5-flash` | Gemini API (OpenAI endpoint) | pass | free tier: about 20 requests/day per model; tool calls carry thought signatures that are echoed back |
+## Acknowledgements
 
-With Gemini as the cloud provider and `qwen3:4b` as the local one, reading `.env` moved the session to Ollama mid-task. Gemini received three requests, and none of them contained the secret.
+The design draws on the public documentation and source code of [Claude Code](https://code.claude.com), [OpenAI Codex CLI](https://github.com/openai/codex), [Gemini CLI](https://github.com/google-gemini/gemini-cli), the [OpenHands Software Agent SDK](https://github.com/OpenHands/software-agent-sdk), [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) and [Pi](https://mariozechner.at/posts/2025-11-30-pi-coding-agent/).
 
 ## License
 
-MIT
+[MIT](LICENSE)

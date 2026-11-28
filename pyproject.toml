@@ -1,10 +1,23 @@
 [project]
 name = "harness"
 version = "0.1.0"
-description = "A small agent harness for Claude and OpenAI-compatible models, with sensitivity-based routing."
+description = "A compact, framework-free agent harness for Claude and OpenAI-compatible models, with sensitivity-based routing between cloud and local providers."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
+authors = [{ name = "NDPT-LA" }]
+keywords = ["agent", "harness", "llm", "claude", "ollama", "mcp", "coding-agent", "sandbox", "data-privacy"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Software Development",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "anthropic>=1.1",
     "jsonschema>=4.26.0",
@@ -12,6 +25,11 @@ dependencies = [
     "openai>=3.60.0",
     "pydantic>=2.7",
 ]
+
+[project.urls]
+Homepage = "https://github.com/NDPT-LA/harness"
+Repository = "https://github.com/NDPT-LA/harness"
+Issues = "https://github.com/NDPT-LA/harness/issues"
 
 [project.scripts]
 harness = "harness.cli:main"
