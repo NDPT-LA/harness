@@ -61,6 +61,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Server-side compaction for Claude and client-side compaction for every other provider. History stays append-only.
 - `AGENTS.md` project instructions. Nested files are delivered just in time, so the system prompt and the prompt cache stay stable.
 - Stuck detection for repeated identical tool calls.
+- Test gate: when the agent has changed files, a check command (e.g. `pytest`) runs in the sandbox before it may finish. On failure, the output goes back to the model and it keeps working. Unlike an instruction in the system prompt, the model cannot skip it.
 
 ### Safety
 
@@ -72,7 +73,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 ### Extensibility
 
-- Lifecycle hooks with Claude Code's event names (`PreToolUse`, `PostToolUse`, …), as Python callables or as shell commands.
+- Lifecycle hooks with Claude Code's event names (`PreToolUse`, `PostToolUse`, `Stop`, …), as Python callables or as shell commands. A `Stop` hook can refuse the finish and send the agent back to work.
 - MCP client (stdio and streamable HTTP) with schema-validated tool input.
 - Skills (`SKILL.md`) with progressive disclosure.
 - Sub-agents with isolated context and read-only tools, run in parallel.
@@ -235,6 +236,9 @@ decision = "deny"
 matcher = "edit_file|write_file"
 command = "ruff check --quiet . || true"
 
+[verify]                       # test gate before the agent may finish
+command = "python -m pytest -q -p no:cacheprovider"
+
 [mcp.servers.docs]
 url = "https://example.com/mcp"
 level = "internal"
@@ -322,6 +326,7 @@ registry.register(Tool("get_weather", "Current weather for a city.", WeatherInpu
 ```bash
 uv run harness-eval list
 uv run harness-eval run --provider local --trials 3 --label "baseline"
+uv run harness-eval run --provider local --verify "python -m pytest -q -p no:cacheprovider"
 uv run harness-eval compare evals/results/<run-a> evals/results/<run-b>
 ```
 
@@ -376,6 +381,7 @@ src/harness/
   sessions.py         session log and resume
   checkpoints.py      shadow-git snapshots and restore
   hooks.py            lifecycle hooks
+  verify.py           test gate (Stop hook)
   mcp_client.py       MCP servers as tools
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool

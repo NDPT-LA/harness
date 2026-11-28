@@ -100,6 +100,9 @@ class AgentConfig:
     # Cost routing: escalate to a better provider after this many failed tool
     # calls in a row (or when stuck detection fires).
     escalate_after_errors: int = 3
+    # A Stop hook may block the agent from finishing (e.g. the tests fail);
+    # its reason goes back to the model, at most this many times per task.
+    max_stop_blocks: int = 2
     # Ask the model to rate each call that needs approval (security_risk);
     # the permission policy can then auto-allow low-risk calls.
     risk_assessment: bool = False
@@ -160,6 +163,7 @@ class Agent:
         # Notes for the model about things that happened outside the loop
         # (e.g. the user restored a checkpoint); sent with the next task.
         self.pending_notes: list[str] = []
+        self._files_changed: list[str] = []  # edited/written by tools during the current task
         self._risk_seen: dict[str, str] = {}
         # Project instructions become part of the (fixed) system prompt, and
         # are classified like any other input.
@@ -363,6 +367,9 @@ class Agent:
             self._consecutive_tool_errors = self._consecutive_tool_errors + 1 if is_error else 0
             if self._consecutive_tool_errors >= self.config.escalate_after_errors:
                 self._maybe_escalate(f"{self._consecutive_tool_errors} failed tool calls in a row")
+            if call.id in approved_ids and not is_error and call.name in ("edit_file", "write_file") \
+                    and path and path not in self._files_changed:
+                self._files_changed.append(path)
             results.append(ToolResult(call.id, text, is_error))
         return ToolResultsMessage(results, msg_level)
 
@@ -407,10 +414,13 @@ class Agent:
         self._append(UserMessage(task, level))
         self.trace.log("user", content=task, level=str(level))
         usage, cost, cost_known, used = Usage(), 0.0, True, []
-        last_text, turns = "", 0
+        last_text, turns, stop_blocks = "", 0, 0
+        self._files_changed = []
 
-        def result(stop: str) -> RunResult:
-            self.hooks.fire("Stop", stop_reason=stop)
+        def result(stop: str, fire: bool = True) -> RunResult:
+            if fire:
+                self.hooks.fire("Stop", stop_reason=stop, last_message=last_text,
+                                files_changed=list(self._files_changed), stop_hook_active=stop_blocks > 0)
             return RunResult(last_text, stop, turns, usage, cost if cost_known else None, self.level, used)
 
         while turns < self.config.max_turns:
@@ -462,7 +472,23 @@ class Agent:
                     ToolResult(c.id, f"Not executed: turn ended with stop_reason={turn.stop}.", True)
                     for c in turn.tool_calls
                 ]))
-            return result(turn.stop if turn.stop != TOOL_USE else END)
+            stop = turn.stop if turn.stop != TOOL_USE else END
+            if stop == END:
+                # Stop hooks may refuse the finish (e.g. a test gate). The model
+                # gets the reason as a new message and keeps working.
+                gate = self.hooks.fire("Stop", stop_reason=stop, last_message=last_text,
+                                       files_changed=list(self._files_changed),
+                                       stop_hook_active=stop_blocks > 0)
+                if gate.block and stop_blocks < self.config.max_stop_blocks:
+                    stop_blocks += 1
+                    note = f"[Stop hook] You are not done yet:\n{gate.reason}"
+                    self.trace.log("hook_blocked", hook_event="Stop", attempt=stop_blocks, reason=gate.reason)
+                    self._append(UserMessage(note, self._classify(note, None, 0, "stop hook")))
+                    continue
+                if gate.block:
+                    self.trace.log("stop_gate_exhausted", attempts=stop_blocks, reason=gate.reason)
+                return result(stop, fire=False)
+            return result(stop)
 
         self.trace.log("max_turns_reached", turns=turns)
         return result("max_turns")

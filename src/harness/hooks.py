@@ -6,7 +6,9 @@ Event names follow Claude Code's, which Codex and others adopted:
     UserPromptSubmit   before a task is sent; may block it or add context
     PreToolUse         an approved tool call is about to run; may block it
     PostToolUse        a tool call finished; may add context to its result
-    Stop               a task finished
+    Stop               the agent is about to finish a task; may block it, and
+                       the reason goes back to the model so it keeps working
+                       (e.g. "tests fail: ..."). Capped by AgentConfig.max_stop_blocks.
 
 Two kinds of hooks:
 - Python callables: fn(event: HookEvent) -> HookResult | None
@@ -47,6 +49,9 @@ class HookEvent:
     is_error: bool | None = None
     prompt: str | None = None
     stop_reason: str | None = None
+    last_message: str | None = None
+    files_changed: list[str] | None = None  # paths edited/written this task (Stop)
+    stop_hook_active: bool | None = None  # True when the agent continues because a Stop hook blocked
     session_id: str | None = None
     cwd: str | None = None
 

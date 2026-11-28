@@ -13,6 +13,7 @@ from harness.config import load_config
 from harness.dotenv import load_dotenv
 from harness.checkpoints import MUTATING_TOOLS, Checkpointer
 from harness.hooks import HookManager
+from harness.verify import from_config as verify_gate
 from harness.instructions import load_instructions
 from harness.mcp_client import load_mcp
 from harness.skills import discover_skills, skill_tool, skills_index
@@ -156,6 +157,14 @@ def main() -> None:
     if cfg.raw.get("checkpoints", {}).get("enabled", True):
         checkpointer = Checkpointer(root)
         hooks.register("PreToolUse", checkpointer.hook, matcher="|".join(MUTATING_TOOLS), name="checkpoint")
+
+    try:
+        gate = verify_gate(cfg.raw.get("verify", {}), root.resolve(), shell,
+                           on_run=lambda code, _out: print(f"\n{DIM}[verify] checks exited {code}{RESET}"))
+    except ValueError as exc:
+        raise SystemExit(f"config error: {exc}")
+    if gate:
+        hooks.register("Stop", gate, name="verify")
 
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     if args.mode or args.yolo:

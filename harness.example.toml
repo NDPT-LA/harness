@@ -93,6 +93,13 @@ enabled = true                # snapshot files before edits/commands; /checkpoin
 # matcher = "run_shell"
 # command = "python3 scripts/check_command.py"
 
+# Test gate: when the agent changed files, run this before it may finish; on
+# failure the output goes back to the model and it keeps working (at most twice).
+# [verify]
+# command = "python -m pytest -q"
+# timeout = 300
+# ok_exit_codes = [0, 5]        # 5 = pytest found no tests
+
 # MCP servers: their tools appear as mcp__<server>__<tool> (they need approval;
 # allow them with a permissions rule like tool = "mcp__docs__*").
 # [mcp.servers.github]
