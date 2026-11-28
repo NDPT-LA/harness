@@ -100,6 +100,13 @@ enabled = true                # snapshot files before edits/commands; /checkpoin
 # timeout = 300
 # ok_exit_codes = [0, 5]        # 5 = pytest found no tests
 
+# Repo map: an outline of the codebase (classes, functions, signatures; most
+# referenced first) in the system prompt, plus a repo_map(path) tool. Files
+# with a sensitive path are left out of the startup map.
+[repo_map]
+enabled = false
+budget = 6000                 # characters
+
 # Review gate: a fresh reviewer agent (read-only tools) reads the request and
 # the diff before the agent may finish; REVISE sends the problems back, once per task.
 [review]

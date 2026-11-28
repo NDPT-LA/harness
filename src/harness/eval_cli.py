@@ -24,6 +24,7 @@ from harness.evals import EvalTask, compare, load_tasks, run_suite, summarize
 from harness.hooks import HookManager
 from harness.instructions import load_instructions
 from harness.permissions import PermissionPolicy
+from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
 from harness.review import ReviewGate
 from harness.subagents import delegate_tool
 from harness.tools.base import ToolRegistry
@@ -69,6 +70,7 @@ def main() -> None:
                      help='Test gate: run CMD before the agent may finish (e.g. "python -m pytest -q").')
     run.add_argument("--todo", action="store_true", help="Give the agent the todo_write plan tool and its gate.")
     run.add_argument("--review", action="store_true", help="A reviewer agent checks the diff before the agent may finish.")
+    run.add_argument("--repo-map", action="store_true", help="Put a repo map in the system prompt and add the repo_map tool.")
     run.add_argument("--attempts", type=int, default=1,
                      help="Best-of-N: up to N attempts per trial, keeping the first that passes --verify.")
     run.add_argument("--out", default="evals/results")
@@ -109,7 +111,7 @@ def main() -> None:
     out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
-            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review,
+            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map,
             "system": args.system or "built-in",
             "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
     shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
@@ -142,9 +144,13 @@ def main() -> None:
             review = ReviewGate(cfg.router, ws, cfg.detector, str(trace_path.with_suffix("")) + "-review.jsonl",
                                 on_verdict=lambda ok, v: trace.log("review", approved=ok, verdict=v[:2000]))
             review.install(hooks)
+        extra = []
+        if args.repo_map:
+            tools.register(repo_map_tool(Workspace(ws)))
+            extra = repomap_instruction(Workspace(ws), lambda rel: int(cfg.detector.classify("", rel)[0]))
         agent = Agent(cfg.router, tools, config, approver=policy.approver(lambda *a, **k: True),
                       detector=cfg.detector, trace=trace, hooks=hooks,
-                      instructions=load_instructions(ws, global_dir=None))
+                      instructions=load_instructions(ws, global_dir=None) + extra)
         if review:
             review.lead = agent
         return agent

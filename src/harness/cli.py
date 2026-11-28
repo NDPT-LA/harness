@@ -18,6 +18,7 @@ from harness.verify import from_config as verify_gate
 from harness.instructions import load_instructions
 from harness.mcp_client import load_mcp
 from harness.skills import discover_skills, skill_tool, skills_index
+from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
 from harness.review import ReviewGate
 from harness.sessions import SessionStore
 from harness.permissions import PermissionPolicy
@@ -168,6 +169,11 @@ def main() -> None:
         raise SystemExit(f"config error: {exc}")
     if gate:
         hooks.register("Stop", gate, name="verify")
+    repo_map_block = []
+    if cfg.raw.get("repo_map", {}).get("enabled", False):
+        tools.register(repo_map_tool(workspace))
+        repo_map_block = repomap_instruction(workspace, lambda rel: int(cfg.detector.classify("", rel)[0]),
+                                             int(cfg.raw["repo_map"].get("budget", 6000)))
     review = None
     if cfg.raw.get("review", {}).get("enabled", False):
         review = ReviewGate(cfg.router, root.resolve(), cfg.detector, str(trace_path.with_suffix("")) + "-review.jsonl",
@@ -194,7 +200,7 @@ def main() -> None:
         on_delta=print_delta,
         on_tool=print_tool,
         on_route=print_route,
-        instructions=load_instructions(root) + [f for f in [skills_index(skills)] if f],
+        instructions=load_instructions(root) + [f for f in [skills_index(skills)] if f] + repo_map_block,
         session=session,
         hooks=hooks,
     )
