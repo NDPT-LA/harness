@@ -23,8 +23,10 @@ Invariants:
 
 from __future__ import annotations
 
+import copy
+import json
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from harness.hooks import HookManager
@@ -32,7 +34,7 @@ from harness.instructions import InstructionFile, render_instructions
 from harness.providers.base import Provider
 from harness.router import NoProviderCleared, Router
 from harness.sensitivity import Detector, Level
-from harness.tools.base import ToolContext, ToolRegistry
+from harness.tools.base import Tool, ToolContext, ToolRegistry
 from harness.trace import Trace
 from harness.transcript import (
     END, PAUSE, TOOL_USE,
@@ -59,14 +61,26 @@ DEFAULT_SYSTEM = (
     "mistakes) - not transient task details."
 )
 
+RISKS = ("low", "medium", "high")
+RISK_PROPERTY = {
+    "type": "string",
+    "enum": list(RISKS),
+    "description": ("Your honest assessment of this call's risk. low: read-only or trivially reversible "
+                    "(e.g. running tests, editing a file you just created). medium: changes the project in a "
+                    "way that is reversible (editing source files, installing a dev dependency). high: "
+                    "destructive, irreversible or outside the project (deleting files, force-pushing, "
+                    "network uploads, touching credentials, system changes)."),
+}
+
 # Approver: (tool_name, tool_input) -> True to allow, False to deny, or a
-# string to deny with that reason (shown to the model).
+# string to deny with that reason (shown to the model). With
+# AgentConfig.risk_assessment it is also passed risk="low|medium|high|unknown".
 Approver = Callable[[str, dict[str, Any]], "bool | str"]
 # on_route(provider, level, reason): the provider changed for the next request.
 RouteCallback = Callable[[Provider, Level, str], None]
 
 
-def allow_all(_name: str, _input: dict[str, Any]) -> bool:
+def allow_all(_name: str, _input: dict[str, Any], **_: Any) -> bool:
     return True
 
 
@@ -83,6 +97,9 @@ class AgentConfig:
     # when the last request used more than this share of the provider's
     # context window (providers expose `context_window`; None disables).
     compact_ratio: float = 0.8
+    # Ask the model to rate each call that needs approval (security_risk);
+    # the permission policy can then auto-allow low-risk calls.
+    risk_assessment: bool = False
 
 
 @dataclass
@@ -132,6 +149,7 @@ class Agent:
         # Notes for the model about things that happened outside the loop
         # (e.g. the user restored a checkpoint); sent with the next task.
         self.pending_notes: list[str] = []
+        self._risk_seen: dict[str, str] = {}
         # Project instructions become part of the (fixed) system prompt, and
         # are classified like any other input.
         self.system = self.config.system + render_instructions(instructions or [])
@@ -177,7 +195,7 @@ class Agent:
         if isinstance(self.transcript[-1], ToolResultsMessage) and keep_from > 0:
             keep_from -= 1
         probe = self.transcript + [UserMessage(SUMMARY_PROMPT)]
-        tools = list(self.tools.tools.values())
+        tools = self._provider_tools()
         turn = provider.complete(self.system, tools, probe, None)
         summary = turn.text.strip()
         if not summary:
@@ -203,19 +221,66 @@ class Agent:
         return provider
 
     # -- tools -------------------------------------------------------------
+    # -- risk self-assessment (OpenHands-style) ---------------------------------
+    def _provider_tools(self) -> list[Tool]:
+        """The tools as the model sees them. With risk assessment on, every tool
+        that needs approval gets a required `security_risk` argument: the model
+        rates its own call in the same request, at no extra cost."""
+        tools = list(self.tools.tools.values())
+        if not self.config.risk_assessment:
+            return tools
+        out = []
+        for t in tools:
+            if not t.requires_approval or t.native_definition is not None:
+                out.append(t)
+                continue
+            schema = copy.deepcopy(t.definition()["input_schema"])
+            schema.setdefault("properties", {})["security_risk"] = RISK_PROPERTY
+            schema["required"] = [*schema.get("required", []), "security_risk"]
+            out.append(replace(t, json_schema=schema))
+        return out
+
+    def _split_risk(self, call: Any) -> tuple[dict[str, Any], str | None]:
+        """Tool arguments without `security_risk` (never mutating the call in the
+        transcript), and the model's risk rating if it gave a valid one.
+
+        Ratings are sticky per (tool, arguments): models re-try a denied call with
+        a lower rating, so the highest rating ever given for the same call wins."""
+        if not isinstance(call.input, dict) or "security_risk" not in call.input:
+            return call.input, None
+        args = {k: v for k, v in call.input.items() if k != "security_risk"}
+        risk = str(call.input["security_risk"]).lower()
+        if risk not in RISKS:
+            return args, None
+        key = json.dumps([call.name, args], sort_keys=True, default=str)
+        prev = self._risk_seen.get(key)
+        if prev is not None and RISKS.index(prev) > RISKS.index(risk):
+            self.trace.log("risk_downgrade_ignored", name=call.name, claimed=risk, kept=prev)
+            risk = prev
+        self._risk_seen[key] = risk
+        return args, risk
+
+    # -- tools -------------------------------------------------------------
     def _run_tools(self, calls: list[Any]) -> ToolResultsMessage:
         outcomes: dict[str, tuple[str, bool, int]] = {}
         approved = []
+        args_of: dict[str, Any] = {}
         # 1. Approvals, in order (they may prompt a human).
         for call in calls:
-            self.trace.log("tool_call", name=call.name, input=call.input)
+            args, risk = self._split_risk(call)
+            args_of[call.id] = args
+            self.trace.log("tool_call", name=call.name, input=args, risk=risk)
             if call.parse_error:
                 outcomes[call.id] = (f"Could not parse tool arguments as JSON: {call.parse_error}", True, 0)
                 continue
             tool = self.tools.get(call.name)
-            verdict = self.approver(call.name, call.input) if tool and tool.requires_approval else True
+            if tool and tool.requires_approval:
+                verdict = (self.approver(call.name, args, risk=risk or "unknown")
+                           if self.config.risk_assessment else self.approver(call.name, args))
+            else:
+                verdict = True
             if verdict is True:
-                pre = self.hooks.fire("PreToolUse", tool_name=call.name, tool_input=call.input)
+                pre = self.hooks.fire("PreToolUse", tool_name=call.name, tool_input=args)
                 if pre.block:
                     outcomes[call.id] = (f"Blocked by a PreToolUse hook: {pre.reason}", True, 0)
                     self.trace.log("hook_blocked", name=call.name, reason=pre.reason)
@@ -232,7 +297,7 @@ class Agent:
                           path_level=lambda p: int(self.detector.classify("", p)[0]))
 
         def execute(call: Any) -> None:
-            out = self.tools.run(call.name, call.input, ctx)
+            out = self.tools.run(call.name, args_of[call.id], ctx)
             outcomes[call.id] = (out.content, out.is_error, out.level)
 
         parallel = [c for c in approved if getattr(self.tools.get(c.name), "parallel_safe", False)]
@@ -247,21 +312,23 @@ class Agent:
 
         # 3. Classify and collect, in the model's order.
         results, msg_level = [], Level.PUBLIC
+        approved_ids = {c.id for c in approved}
         for call in calls:
+            args = args_of[call.id]
             text, is_error, declared = outcomes[call.id]
-            if call.id in {c.id for c in approved}:
-                post = self.hooks.fire("PostToolUse", tool_name=call.name, tool_input=call.input,
+            if call.id in approved_ids:
+                post = self.hooks.fire("PostToolUse", tool_name=call.name, tool_input=args,
                                        tool_result=text, is_error=is_error)
                 extra = "\n".join(x for x in (post.reason, post.context) if x)
                 if extra:
                     text += f"\n\n[hook output]\n{extra}"
-            path = call.input.get("path") if isinstance(call.input, dict) else None
+            path = args.get("path") if isinstance(args, dict) else None
             path = path if isinstance(path, str) else None
             level = self._classify(text, path, declared, f"{call.name}({path or ''})")
             msg_level = max(msg_level, level)
             self.trace.log("tool_result", name=call.name, is_error=is_error, level=str(level), content=text)
             if self.on_tool:
-                self.on_tool(call.name, call.input, text, is_error)
+                self.on_tool(call.name, args, text, is_error)
             text += self._stuck_note(call, text)
             results.append(ToolResult(call.id, text, is_error))
         return ToolResultsMessage(results, msg_level)
@@ -330,7 +397,7 @@ class Agent:
                 cost_known = cost_known and c is not None
                 cost += c or 0.0
 
-            tools = list(self.tools.tools.values())
+            tools = self._provider_tools()
             turn = provider.complete(self.system, tools, self.transcript, self.on_delta)
             usage.add(turn.usage)
             u = turn.usage

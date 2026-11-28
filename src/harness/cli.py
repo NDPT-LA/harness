@@ -33,12 +33,12 @@ def _reset_stream() -> None:
     _state["kind"] = ""
 
 
-def ask_approval(name: str, tool_input: dict[str, Any]) -> bool:
+def ask_approval(name: str, tool_input: dict[str, Any], risk: str | None = None) -> bool:
     _reset_stream()
     preview = json.dumps(tool_input, ensure_ascii=False, indent=2)
     if len(preview) > 1500:
         preview = preview[:1500] + "\n..."
-    print(f"\n[approval] {name}\n{preview}")
+    print(f"\n[approval] {name}" + (f"  (model-rated risk: {risk})" if risk else "") + f"\n{preview}")
     return input("Allow? [y/N] ").strip().lower() in {"y", "yes"}
 
 
@@ -133,7 +133,7 @@ def main() -> None:
         print(f"mcp: {sum(len(s.tools) for s in mcp.servers.values())} tools from "
               f"{', '.join(mcp.servers) or 'no servers'}")
 
-    config = AgentConfig(floor=floor)
+    config = AgentConfig(floor=floor, risk_assessment=bool(cfg.raw.get("permissions", {}).get("risk_assessment")))
     sink = UsageSink()
     if not args.no_subagents:
         def read_only_tools() -> ToolRegistry:

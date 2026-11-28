@@ -52,6 +52,8 @@ network = false               # allow network inside the sandbox
 
 [permissions]
 mode = "default"              # default | auto-edit | plan | yolo  (switch live with /mode)
+risk_assessment = false       # the model rates each call needing approval: low | medium | high
+# auto_allow_below = "medium" # then auto-allow calls rated low (deny rules and the sandbox still apply)
 
 # Checked in order before the built-in rules; first match wins.
 # tool and pattern are globs; pattern matches the shell command or the file path.

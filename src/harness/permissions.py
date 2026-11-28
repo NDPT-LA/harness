@@ -14,6 +14,7 @@ redirects is never auto-allowed - `ls; rm -rf ~` starts with `ls`.
 from __future__ import annotations
 
 import fnmatch
+import inspect
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -94,14 +95,23 @@ class PermissionPolicy:
 
     rules: list[Rule] = field(default_factory=lambda: list(DEFAULT_RULES))
     mode: str = "default"
+    # With the agent's risk_assessment on: calls that would ASK are allowed when
+    # the model rated them strictly below this ("medium" -> only "low" passes).
+    # "unknown" (no rating) always asks. None disables. The model's rating is a
+    # convenience, not a security boundary - deny rules, compound-command checks
+    # and the sandbox still apply.
+    auto_allow_below: str | None = None
 
     def __post_init__(self) -> None:
         self.set_mode(self.mode)
+        if self.auto_allow_below not in (None, "medium", "high"):
+            raise ValueError("auto_allow_below must be 'medium' (allow low) or 'high' (allow low and medium)")
 
     @classmethod
     def from_config(cls, section: dict[str, Any]) -> "PermissionPolicy":
         return cls(rules_from_config(section.get("rules", [])) + list(DEFAULT_RULES),
-                   mode=section.get("mode", "default"))
+                   mode=section.get("mode", "default"),
+                   auto_allow_below=section.get("auto_allow_below"))
 
     def set_mode(self, mode: str) -> None:
         if mode not in MODES:
@@ -121,7 +131,7 @@ class PermissionPolicy:
             return rule.decision, rule
         return Decision.ASK, None
 
-    def decide(self, tool: str, tool_input: dict[str, Any]) -> tuple[Decision, Rule | None]:
+    def decide(self, tool: str, tool_input: dict[str, Any], risk: str | None = None) -> tuple[Decision, Rule | None]:
         decision, rule = self.match(tool, tool_input)
         if decision is Decision.DENY:
             return decision, rule  # hard denies hold in every mode
@@ -129,13 +139,22 @@ class PermissionPolicy:
             return Decision.DENY, None
         if decision is Decision.ASK and (self.mode == "yolo" or (self.mode == "auto-edit" and tool in EDIT_TOOLS)):
             return Decision.ALLOW, rule
+        if decision is Decision.ASK and self._low_enough(risk):
+            if not (tool == "run_shell" and _SHELL_META.search(subject_of(tool, tool_input))):
+                return Decision.ALLOW, rule
         return decision, rule
 
-    def approver(self, ask: Callable[[str, dict[str, Any]], bool]) -> Callable[[str, dict[str, Any]], bool | str]:
-        """Adapt the policy to the Agent's approver hook; `ask` handles ASK."""
+    def _low_enough(self, risk: str | None) -> bool:
+        order = ("low", "medium", "high")
+        if not self.auto_allow_below or risk not in order:
+            return False
+        return order.index(risk) < order.index(self.auto_allow_below)
 
-        def approve(tool: str, tool_input: dict[str, Any]) -> bool | str:
-            decision, rule = self.decide(tool, tool_input)
+    def approver(self, ask: Callable[..., bool]) -> Callable[..., bool | str]:
+        """Adapt the policy to the Agent's approver hook; `ask(tool, input, risk=...)` handles ASK."""
+
+        def approve(tool: str, tool_input: dict[str, Any], risk: str | None = None) -> bool | str:
+            decision, rule = self.decide(tool, tool_input, risk)
             if decision is Decision.ALLOW:
                 return True
             if decision is Decision.DENY:
@@ -144,6 +163,8 @@ class PermissionPolicy:
                             "your plan; the user will switch modes to let you carry it out.")
                 return (f"Blocked by policy rule ({rule.tool}: {rule.pattern!r}). Do not retry this; "
                         "choose another approach.")
-            return ask(tool, tool_input)
+            return ask(tool, tool_input, risk=risk) if takes_risk else ask(tool, tool_input)
 
+        params = inspect.signature(ask).parameters
+        takes_risk = "risk" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
         return approve
