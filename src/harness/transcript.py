@@ -38,9 +38,17 @@ class ToolResult:
 
 
 @dataclass
+class Image:
+    media_type: str  # image/png, image/jpeg, image/gif, image/webp
+    data: str  # base64
+    source: str = ""  # where it came from (a path), for sensitivity rules and display
+
+
+@dataclass
 class UserMessage:
     text: str
     level: Level = Level.PUBLIC
+    images: list[Image] = field(default_factory=list)
 
 
 @dataclass
@@ -93,7 +101,7 @@ def effective_view(transcript: list[Message]) -> list[Message]:
     for m in msgs:
         if isinstance(m, UserMessage) and merged and isinstance(merged[-1], UserMessage):
             prev = merged[-1]
-            merged[-1] = UserMessage(prev.text + "\n\n" + m.text, max(prev.level, m.level))
+            merged[-1] = UserMessage(prev.text + "\n\n" + m.text, max(prev.level, m.level), prev.images + m.images)
         else:
             merged.append(m)
     return merged
@@ -126,7 +134,7 @@ def message_from_dict(d: dict[str, Any]) -> Message:
     d = dict(d)
     kind, level = d.pop("kind"), Level(d.pop("level", 0))
     if kind == "UserMessage":
-        return UserMessage(d["text"], level)
+        return UserMessage(d["text"], level, [Image(**i) for i in d.get("images", [])])
     if kind == "AssistantMessage":
         calls = [ToolCall(**c) for c in d.get("tool_calls", [])]
         return AssistantMessage(d["text"], calls, d.get("raw"), d.get("raw_provider"), level)

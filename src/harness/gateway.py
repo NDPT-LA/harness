@@ -54,12 +54,15 @@ from harness.gateway_formats import (
 from harness.redaction import StreamRehydrator
 from harness.router import NoProviderCleared, Router
 from harness.sensitivity import Detector, Level
+from harness.transcript import UserMessage
 
 
 class Gateway:
     def __init__(self, router: Router, detector: Detector, floor: Level = Level.PUBLIC,
-                 log: Callable[[str], None] = lambda m: print(m, file=sys.stderr)):
+                 log: Callable[[str], None] = lambda m: print(m, file=sys.stderr),
+                 image_level: Level = Level.INTERNAL):
         self.router, self.detector, self.floor, self.log = router, detector, floor, log
+        self.image_level = image_level  # images cannot be scanned: at least this, and unmaskable
         self.cache = TurnCache()
 
     def classify(self, req: Request) -> tuple[Level, Level, list[str]]:
@@ -71,6 +74,9 @@ class Gateway:
             lv, res, findings = self.detector.classify_split(text)
             level, residual = max(level, lv), max(residual, res)
             rules.update(f.rule for f in findings)
+        if any(isinstance(m, UserMessage) and m.images for m in req.transcript):
+            level, residual = max(level, self.image_level), max(residual, self.image_level)
+            rules.add("image")
         return level, residual, sorted(rules)
 
     def route(self, req: Request) -> tuple[Any, Level, list[str]]:

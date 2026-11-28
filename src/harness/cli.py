@@ -19,6 +19,7 @@ from harness.instructions import load_instructions
 from harness.lessons import LessonBook
 from harness.lessons import attach as attach_lessons
 from harness.mcp_client import load_mcp
+from harness.mentions import expand as expand_mentions
 from harness.netproxy import EgressProxy
 from harness.permissions import PermissionPolicy
 from harness.repomap import as_instruction as repomap_instruction
@@ -340,7 +341,7 @@ def main() -> None:
 
             run_tui(agent, broker, root.resolve(), lambda t: handle_command(t, agent, policy, checkpointer, best), sink)
         else:
-            repl(agent, policy, checkpointer, sink, best)
+            repl(agent, policy, checkpointer, sink, best, root.resolve())
     finally:
         if mcp:
             mcp.close()
@@ -429,7 +430,9 @@ def handle_command(task: str, agent: Agent, policy: PermissionPolicy, checkpoint
     return False
 
 
-def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink, best=None) -> None:
+def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink, best=None,
+         root: Path | None = None) -> None:
+    root = root or Path.cwd()
     while True:
         try:
             task = input("\nyou> ").strip()
@@ -441,9 +444,12 @@ def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink, 
         if handle_command(task, agent, policy, checkpointer, best):
             continue
         _reset_stream()
+        task, images, notes = expand_mentions(task, root)
+        for n in notes:
+            print(f"{DIM}[{n}]{RESET}")
         sub_tokens, sub_cost = sink.usage.total, sink.cost_usd
         try:
-            result = agent.run(task)
+            result = agent.run(task, images)
         except KeyboardInterrupt:
             print("\n[interrupted]")
             continue

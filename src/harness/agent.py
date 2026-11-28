@@ -46,6 +46,7 @@ from harness.transcript import (
     TOOL_USE,
     AssistantMessage,
     CompactionMessage,
+    Image,
     Message,
     ToolResult,
     ToolResultsMessage,
@@ -121,6 +122,8 @@ class AgentConfig:
     # Tool results longer than this many characters keep only head + tail in
     # the context; the rest is stored and read with read_output (None: off).
     offload_chars: int | None = None
+    # Images are opaque to the detector: treat each as at least this sensitive.
+    image_level: Level = Level.INTERNAL
 
 
 @dataclass
@@ -465,13 +468,18 @@ class Agent:
         return len(self._repeats) >= n and len(set(self._repeats[-n:])) == 1
 
     # -- the loop ----------------------------------------------------------
-    def run(self, task: str) -> RunResult:
-        """Run one user task to completion. Call again to continue the conversation."""
+    def run(self, task: str, images: list[Image] | None = None) -> RunResult:
+        """Run one user task to completion. Call again to continue the conversation.
+
+        Images ride along with the task. Their content cannot be scanned like
+        text (no OCR here), so each raises the conversation to at least
+        AgentConfig.image_level - unmaskable, like a path rule - plus whatever
+        the path rules say about the file it came from."""
         with telemetry.span("invoke_agent harness", {"gen_ai.operation.name": "invoke_agent",
                                                      "gen_ai.agent.name": "harness"}) as sp:
             self._cancel.clear()
             try:
-                r = self._run(task)
+                r = self._run(task, images or [])
             except KeyboardInterrupt:
                 r = self._interrupted()
             finally:
@@ -534,7 +542,7 @@ class Agent:
         if self.on_delta:
             self.on_delta(kind, chunk)
 
-    def _run(self, task: str) -> RunResult:
+    def _run(self, task: str, images: list[Image]) -> RunResult:
         if self.pending_notes:
             task = "\n".join(f"[Note: {n}]" for n in self.pending_notes) + "\n\n" + task
             self.pending_notes = []
@@ -545,7 +553,14 @@ class Agent:
         if submit.context:
             task += f"\n\n{submit.context}"
         level = self._classify(task, None, 0, "user task")
-        self._append(UserMessage(task, level))
+        from harness.mentions import text_paths
+
+        for path in text_paths(task):  # files attached with @path: their path rules apply too
+            level = max(level, self._classify("", path, 0, f"@{path}"))
+        for img in images:
+            level = max(level, self._classify("", img.source or None, int(self.config.image_level),
+                                              f"image {img.source or img.media_type}"))
+        self._append(UserMessage(task, level, list(images)))
         self.trace.log("user", content=task, level=str(level))
         usage, cost, cost_known = Usage(), 0.0, True
         used: list[str] = []

@@ -122,7 +122,7 @@ class RedactingProvider:
         keep = self.inner.clearance
         r = self.redactor
         if isinstance(m, UserMessage):
-            return UserMessage(r.redact(m.text, keep), m.level)
+            return UserMessage(r.redact(m.text, keep), m.level, m.images)  # images cannot be masked
         if isinstance(m, AssistantMessage):
             calls = [ToolCall(c.id, c.name, r.redact_any(c.input, keep), c.parse_error, c.extra) for c in m.tool_calls]
             # Raw provider content is only replayed to the provider that produced

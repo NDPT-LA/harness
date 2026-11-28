@@ -126,7 +126,7 @@ def reflect(agent: Agent, task: str, r: RunResult, why: str) -> str | None:
 def attach(agent: Agent, book: LessonBook, k: int = 3, learn: bool = True) -> Agent:
     inner = agent.run
 
-    def run(task: str) -> RunResult:
+    def run(task: str, images: list | None = None) -> RunResult:
         hits = book.relevant(task, k)
         prompt = task
         if hits:
@@ -137,7 +137,7 @@ def attach(agent: Agent, book: LessonBook, k: int = 3, learn: bool = True) -> Ag
                     agent.session.level(agent.level, "lessons from earlier runs", agent.residual)
             prompt += "\n\n[Lessons from earlier runs]\n" + "\n".join(f"- {h.text}" for h in hits)
             agent.trace.log("lessons", used=[h.text for h in hits])
-        r = inner(prompt)
+        r = inner(prompt, images)
         why = went_wrong(r) if learn else ""
         if why:
             try:

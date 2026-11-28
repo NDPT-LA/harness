@@ -213,18 +213,22 @@ class Session:
 
     # -- prompt ------------------------------------------------------------------
     def prompt(self, blocks: list[dict]) -> dict:
-        parts = []
+        from harness.transcript import Image
+
+        parts, images = [], []
         for b in blocks:
             t = b.get("type")
             if t == "text":
                 parts.append(b.get("text", ""))
             elif t == "resource_link":
                 parts.append(f"[file: {b.get('uri', '')}]")
+            elif t == "image" and b.get("data") and b.get("mimeType"):
+                images.append(Image(str(b["mimeType"]), str(b["data"]), str(b.get("uri") or "editor image")))
             elif t == "resource":
                 r = b.get("resource", {})
                 if "text" in r:
                     parts.append(f'<file uri="{r.get("uri", "")}">\n{r["text"]}\n</file>')
-        result: RunResult = self.agent.run("\n\n".join(p for p in parts if p))
+        result: RunResult = self.agent.run("\n\n".join(p for p in parts if p), images)
         stop = STOP.get(result.stop_reason)
         if stop is None:  # blocked, stuck, blocked_by_hook ...: tell the user why, end the turn
             self.delta("text", f"\n\n[{result.stop_reason}] {result.final_text}")
@@ -283,7 +287,7 @@ class AcpServer:
         if method == "initialize":
             return {"protocolVersion": PROTOCOL_VERSION,
                     "agentCapabilities": {"loadSession": False,
-                                          "promptCapabilities": {"image": False, "audio": False,
+                                          "promptCapabilities": {"image": True, "audio": False,
                                                                  "embeddedContext": True},
                                           "mcpCapabilities": {"http": False, "sse": False}},
                     "agentInfo": self.info, "authMethods": []}

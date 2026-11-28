@@ -59,6 +59,9 @@ class OpenAIConfig:
     # compact_ratio). Note Ollama's own default context can be small: raise it
     # with OLLAMA_CONTEXT_LENGTH or a Modelfile `num_ctx`, then set this to match.
     context_window: int | None = None
+    # The model accepts images (OpenAI image_url parts). Off by default: many
+    # local models are text-only; images then become a short note instead.
+    vision: bool = False
     # Extra fields for server-specific options (e.g. {"reasoning_effort": "high"}).
     extra_body: dict[str, Any] = field(default_factory=dict)
 
@@ -78,6 +81,22 @@ class OpenAICompatProvider:
         self.server_compaction = False
 
     # -- rendering ----------------------------------------------------------
+    @staticmethod
+    def _user_text(m: UserMessage) -> str:
+        if not m.images:
+            return m.text
+        names = ", ".join(i.source or i.media_type for i in m.images)
+        return f"{m.text}\n\n[{len(m.images)} image(s) omitted - this model does not take images: {names}]"
+
+    def _user_content(self, m: UserMessage) -> Any:
+        if not m.images:
+            return m.text
+        if not self.config.vision:
+            return self._user_text(m)
+        return [{"type": "text", "text": m.text or "(image)"},
+                *({"type": "image_url", "image_url": {"url": f"data:{i.media_type};base64,{i.data}"}}
+                  for i in m.images)]
+
     def render_text_mode(self, system: str, tools: list[Tool], transcript: list[Message]) -> list[dict[str, Any]]:
         json_mode = self.config.tool_calling == "json"
         prompt = text_tools.json_prompt(tools) if json_mode else text_tools.tool_prompt(tools)
@@ -86,7 +105,7 @@ class OpenAICompatProvider:
         out: list[dict[str, Any]] = [{"role": "system", "content": system + prompt}]
         for m in effective_view(transcript):
             if isinstance(m, UserMessage):
-                out.append({"role": "user", "content": m.text})
+                out.append({"role": "user", "content": self._user_text(m)})
             elif isinstance(m, AssistantMessage):
                 out.append({"role": "assistant", "content": render_calls(m.text, m.tool_calls) or "(no output)"})
             elif isinstance(m, ToolResultsMessage):
@@ -104,7 +123,7 @@ class OpenAICompatProvider:
         out: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for m in effective_view(transcript):
             if isinstance(m, UserMessage):
-                out.append({"role": "user", "content": m.text})
+                out.append({"role": "user", "content": self._user_content(m)})
             elif isinstance(m, AssistantMessage):
                 msg: dict[str, Any] = {"role": "assistant", "content": m.text or None}
                 if m.tool_calls:

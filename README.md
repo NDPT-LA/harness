@@ -97,6 +97,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 ### Operations
 
 - OpenTelemetry spans (`[telemetry]`, extra `otel`) for tasks, model requests and tool calls, using the GenAI semantic conventions. They carry metadata only (model, tokens, tool names, sensitivity level) and never content.
+- Images and `@path` mentions. `@shot.png` attaches an image and `@src/app.py` inlines a file. Images reach Claude, Gemini, OpenAI and any provider with `vision = true`, while other models get a short note instead. Images also pass through ACP and the gateway. The detector cannot read images, so each image raises the conversation to at least `internal` (`AgentConfig.image_level`), unmaskable, plus whatever the path rules say about its file.
 - Session branching: `/history` lists your turns, and `/fork N` continues in a new session from just before turn N. The old branch stays resumable, and the sensitivity level carries over.
 - Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
 - Terminal UI (`harness --tui`, extra `tui`). Messages typed while the agent works are queued, Esc interrupts, approvals show a coloured diff (or the command) and offer *always allow this tool*, and a status bar shows the provider, sensitivity level, queue and tokens.
@@ -490,6 +491,7 @@ src/harness/
   gateway.py          sensitivity-routing proxy for other agents
   gateway_formats.py  OpenAI / Anthropic wire formats <-> transcript
   tui.py              terminal UI (prompt_toolkit + rich)
+  mentions.py         @path attachments (images, files)
   cli.py · eval_cli.py
 evals/tasks/          evaluation suite
 tests/                offline tests (scripted fake clients) and opt-in live tests

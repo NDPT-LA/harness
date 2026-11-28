@@ -122,6 +122,7 @@ class Worker:
         self.agent, self.on_done = agent, on_done
         self.tasks: queue.Queue[str | None] = queue.Queue()
         self.running: str | None = None
+        self.images: dict[str, list] = {}  # task -> images attached with @path
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
@@ -148,7 +149,7 @@ class Worker:
                 return
             self.running = task
             try:
-                out: RunResult | Exception = self.agent.run(task)
+                out: RunResult | Exception = self.agent.run(task, self.images.pop(task, None))
             except Exception as exc:  # provider errors: report, keep going
                 out = exc
             self.running = None
@@ -292,6 +293,13 @@ def run_tui(agent: Agent, broker: ApprovalBroker, root: Path, handle_command: Ca
                     continue
                 if handle_command(text):
                     continue
+            from harness.mentions import expand
+
+            text, images, notes = expand(text, root)
+            for n in notes:
+                console.print(f"[dim][{n}][/dim]", markup=True)
+            if images:
+                worker.images[text] = images
             if worker.running or worker.queued:
                 console.print(f"[dim]queued: {text[:80]}[/dim]", markup=True)
             worker.submit(text)

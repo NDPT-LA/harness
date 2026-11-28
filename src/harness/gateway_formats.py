@@ -17,6 +17,7 @@ gateway and re-attached when the client sends the turn back (TurnCache).
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -31,6 +32,7 @@ from harness.transcript import (
     REFUSAL,
     TOOL_USE,
     AssistantMessage,
+    Image,
     Message,
     ToolCall,
     ToolResult,
@@ -97,6 +99,28 @@ def _parse_args(raw: Any) -> tuple[dict, str | None]:
         return {}, str(exc)
 
 
+def images_of(content: Any) -> list[Image]:
+    """Inline (base64) images from OpenAI or Anthropic content parts. Images
+    given by URL are not fetched (the gateway does not make requests on a
+    client's behalf); they are noted in the text instead."""
+    out: list[Image] = []
+    if not isinstance(content, list):
+        return out
+    for p in content:
+        if not isinstance(p, dict):
+            continue
+        if p.get("type") == "image_url":
+            url = str((p.get("image_url") or {}).get("url", ""))
+            m = re.match(r"data:(image/[\w.+-]+);base64,(.*)", url, re.S)
+            if m:
+                out.append(Image(m.group(1), m.group(2), "client image"))
+        elif p.get("type") == "image":
+            src = p.get("source") or {}
+            if src.get("type") == "base64" and src.get("data"):
+                out.append(Image(str(src.get("media_type", "image/png")), str(src["data"]), "client image"))
+    return out
+
+
 def _text_of(content: Any) -> str:
     """OpenAI/Anthropic content: a string or a list of parts; text parts only."""
     if content is None:
@@ -108,8 +132,8 @@ def _text_of(content: Any) -> str:
         if isinstance(p, dict):
             if p.get("type") in ("text", "input_text", "output_text"):
                 parts.append(str(p.get("text", "")))
-            elif p.get("type") in ("image_url", "image", "input_image"):
-                parts.append("[image omitted by the gateway]")
+            elif p.get("type") in ("image_url", "image", "input_image") and not images_of([p]):
+                parts.append("[image by URL omitted by the gateway]")
     return "\n".join(parts)
 
 
@@ -133,7 +157,7 @@ def parse_openai(body: dict, cache: TurnCache) -> Request:
         if role in ("system", "developer"):
             system.append(text)
         elif role == "user":
-            out.append(UserMessage(text))
+            out.append(UserMessage(text, images=images_of(m.get("content"))))
         elif role == "assistant":
             calls = []
             for c in m.get("tool_calls") or []:
@@ -221,10 +245,11 @@ def parse_anthropic(body: dict, cache: TurnCache) -> Request:
         if results:
             texts += [r.content for r in results]
             _push_results(out, results)
-        text = _text_of([b for b in blocks if b.get("type") != "tool_result"])
-        if text:
+        rest = [b for b in blocks if b.get("type") != "tool_result"]
+        text, imgs = _text_of(rest), images_of(rest)
+        if text or imgs:
             texts.append(text)
-            out.append(UserMessage(text))
+            out.append(UserMessage(text, images=imgs))
     tools = [schema_tool(t["name"], t.get("description", ""), t.get("input_schema"))
              for t in body.get("tools") or [] if "name" in t and "input_schema" in t]
     return Request(system_text, out, tools, bool(body.get("stream")), str(body.get("model", "")), texts)

@@ -81,7 +81,13 @@ class AnthropicProvider:
         out: list[dict[str, Any]] = []
         for m in effective_view(transcript):
             if isinstance(m, UserMessage):
-                out.append({"role": "user", "content": m.text})
+                if m.images:
+                    out.append({"role": "user", "content": [
+                        *({"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}}
+                          for i in m.images),
+                        {"type": "text", "text": m.text or "(image)"}]})
+                else:
+                    out.append({"role": "user", "content": m.text})
             elif isinstance(m, AssistantMessage):
                 if m.raw is not None and m.raw_provider == self.id:
                     out.append({"role": "assistant", "content": m.raw})  # unchanged
