@@ -91,6 +91,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 - OpenTelemetry spans (`[telemetry]`, extra `otel`) for tasks, model requests and tool calls, using the GenAI semantic conventions. They carry metadata only (model, tokens, tool names, sensitivity level) and never content.
 - Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
+- Server mode (`harness-serve`). The harness runs as an MCP server over stdio (`run_task`, `reset`), so an IDE or another agent can call it, or as an HTTP JSON service on localhost with a bearer token. Calls that would need approval are refused, and every other safeguard still applies.
 - Turn replay (`harness-eval replay <session> --turn N --provider P`). It re-asks one turn of a saved session with another model or system prompt, or with `--dry` shows the exact (masked) request. Nothing is executed, and the session's sensitivity level still limits which providers can be used.
 - An evaluation suite graded by code, with hidden tests, reference solutions and run-to-run comparison.
 
@@ -406,6 +407,7 @@ src/harness/
   subagents.py        delegate tool
   evals.py            evaluation runner, grading, comparison
   pricing.py · trace.py · dotenv.py
+  serve.py            MCP (stdio) and HTTP service mode
   cli.py · eval_cli.py
 evals/tasks/          evaluation suite
 tests/                offline tests (scripted fake clients) and opt-in live tests

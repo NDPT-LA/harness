@@ -38,6 +38,7 @@ Issues = "https://github.com/NDPT-LA/harness/issues"
 [project.scripts]
 harness = "harness.cli:main"
 harness-eval = "harness.eval_cli:main"
+harness-serve = "harness.serve:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
