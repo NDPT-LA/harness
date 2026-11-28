@@ -122,7 +122,9 @@ def _push_results(out: list[Message], results: list[ToolResult]) -> None:
 
 # -- OpenAI Chat Completions ------------------------------------------------------
 def parse_openai(body: dict, cache: TurnCache) -> Request:
-    system, out, texts = [], [], []  # type: ignore[var-annotated]
+    system: list[str] = []
+    out: list[Message] = []
+    texts: list[str] = []
     for m in body.get("messages", []):
         role = m.get("role")
         text = _text_of(m.get("content"))
@@ -204,10 +206,12 @@ def parse_anthropic(body: dict, cache: TurnCache) -> Request:
     out: list[Message] = []
     for m in body.get("messages", []):
         content = m.get("content")
-        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
+        blocks: list[dict[str, Any]] = ([{"type": "text", "text": content}] if isinstance(content, str)
+                                        else (content or []))
         if m.get("role") == "assistant":
             text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
-            calls = [ToolCall(b.get("id", ""), b.get("name", ""), b.get("input") or {})
+            calls = [ToolCall(str(b.get("id", "")), str(b.get("name", "")),
+                              b["input"] if isinstance(b.get("input"), dict) else {})
                      for b in blocks if b.get("type") == "tool_use"]
             texts += [text] + [json.dumps(c.input, ensure_ascii=False) for c in calls]
             out.append(cache.restore(AssistantMessage(text, calls)))
