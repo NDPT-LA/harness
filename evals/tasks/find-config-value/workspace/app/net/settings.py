@@ -1,0 +1,3 @@
+# Network settings
+MAX_HTTP_RETRIES = 7
+BACKOFF_SECONDS = 1.5

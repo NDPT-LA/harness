@@ -1,0 +1,260 @@
+"""Evals: does a change to the prompt, tools, harness or model actually help?
+
+A task is a folder:
+
+    evals/tasks/fix-off-by-one/
+      task.toml        prompt, checks, limits
+      workspace/       starting files, copied fresh for every trial
+      hidden_test.py   anything else the checks use; the agent never sees it
+
+    # task.toml
+    prompt = "Fix the bug in mathx.py"
+    check = "{python} -m pytest -q {task}/hidden_test.py"   # exit 0 = pass
+    answer_regex = "..."          # optional: the final answer must match
+    expect_stop = ["end_turn"]    # optional: allowed stop reasons
+    max_turns = 20
+    tags = ["coding"]
+
+Grading is code, not a model: hidden tests run against the workspace the
+agent left behind ({workspace}, {task}, {python} are substituted; the check
+runs with the workspace as cwd and on PYTHONPATH). Hidden tests also catch
+"reward hacking" - an agent that edits the visible tests to make them pass.
+
+Every trial gets a fresh copy of the workspace, so trials are independent;
+run several (--trials) because models are not deterministic.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from harness.agent import Agent
+
+
+@dataclass
+class EvalTask:
+    name: str
+    dir: Path
+    prompt: str
+    check: str | None = None
+    answer_regex: str | None = None
+    expect_stop: list[str] = field(default_factory=lambda: ["end_turn"])
+    max_turns: int = 20
+    timeout_s: int = 600
+    tags: list[str] = field(default_factory=list)
+    # For validating the task itself: the answer a correct agent would give.
+    # (A correct workspace lives in the task's solution/ folder.)
+    reference_answer: str = ""
+
+
+def load_tasks(root: str | Path, select: list[str] | None = None, tags: list[str] | None = None) -> list[EvalTask]:
+    tasks = []
+    for toml in sorted(Path(root).glob("*/task.toml")):
+        d = tomllib.loads(toml.read_text())
+        unknown = set(d) - {"prompt", "check", "answer_regex", "expect_stop", "max_turns", "timeout_s", "tags",
+                            "reference_answer"}
+        if unknown:
+            raise ValueError(f"{toml}: unknown key(s) {sorted(unknown)}")
+        t = EvalTask(toml.parent.name, toml.parent.resolve(), d["prompt"], d.get("check"), d.get("answer_regex"),
+                     d.get("expect_stop", ["end_turn"]), d.get("max_turns", 20), d.get("timeout_s", 600),
+                     d.get("tags", []), d.get("reference_answer", ""))
+        if select and t.name not in select:
+            continue
+        if tags and not set(tags) & set(t.tags):
+            continue
+        tasks.append(t)
+    return tasks
+
+
+@dataclass
+class TrialResult:
+    task: str
+    trial: int
+    passed: bool
+    reasons: list[str]
+    stop_reason: str
+    turns: int
+    tool_calls: int
+    tool_errors: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float | None
+    seconds: float
+    level: str
+    providers: list[str]
+    final_text: str
+    check_output: str = ""
+
+
+def _substitute(cmd: str, task: EvalTask, workspace: Path) -> str:
+    import shlex
+
+    return (cmd.replace("{python}", shlex.quote(sys.executable))
+               .replace("{task}", shlex.quote(str(task.dir)))
+               .replace("{workspace}", shlex.quote(str(workspace))))
+
+
+def validate_task(task: EvalTask) -> list[str]:
+    """A task is only useful if it can tell right from wrong: its checks must
+    fail on the untouched workspace and pass on the reference solution."""
+    problems = []
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "ws"
+        shutil.copytree(task.dir / "workspace", ws)
+        if grade(task, ws, "", "end_turn")[0]:
+            problems.append("passes without doing anything")
+        if (task.dir / "solution").is_dir():
+            shutil.copytree(task.dir / "solution", ws, dirs_exist_ok=True)
+        ok, reasons, out = grade(task, ws, task.reference_answer, "end_turn")
+        if not ok:
+            problems.append(f"reference solution fails: {reasons} {out[-300:]}")
+    return problems
+
+
+def grade(task: EvalTask, workspace: Path, final_text: str, stop_reason: str) -> tuple[bool, list[str], str]:
+    reasons, output = [], ""
+    if task.expect_stop and stop_reason not in task.expect_stop:
+        reasons.append(f"stop_reason {stop_reason!r} not in {task.expect_stop}")
+    if task.answer_regex and not re.search(task.answer_regex, final_text, re.IGNORECASE | re.DOTALL):
+        reasons.append(f"answer does not match /{task.answer_regex}/")
+    if task.check:
+        env = {"PYTHONPATH": str(workspace), "PYTHONDONTWRITEBYTECODE": "1",
+               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"}
+        try:
+            proc = subprocess.run(_substitute(task.check, task, workspace), shell=True, cwd=workspace, env=env,
+                                  capture_output=True, text=True, timeout=300)
+            output = (proc.stdout + proc.stderr)[-2000:]
+            if proc.returncode != 0:
+                reasons.append(f"check failed (exit {proc.returncode})")
+        except subprocess.TimeoutExpired:
+            reasons.append("check timed out")
+    return not reasons, reasons, output
+
+
+AgentFactory = Callable[[Path, EvalTask, Path], Agent]  # (workspace, task, trace_path) -> Agent
+
+
+def run_trial(task: EvalTask, trial: int, make_agent: AgentFactory, out_dir: Path) -> TrialResult:
+    with tempfile.TemporaryDirectory(prefix=f"eval-{task.name}-") as tmp:
+        ws = Path(tmp) / "workspace"
+        src = task.dir / "workspace"
+        if src.is_dir():
+            shutil.copytree(src, ws)
+        else:
+            ws.mkdir()
+        trace_path = out_dir / "traces" / f"{task.name}-{trial}.jsonl"
+        agent = make_agent(ws, task, trace_path)
+        agent.config.max_turns = task.max_turns
+        calls = {"n": 0, "err": 0}
+        prev = agent.on_tool
+
+        def count(name, inp, result, is_error):
+            calls["n"] += 1
+            calls["err"] += bool(is_error)
+            if prev:
+                prev(name, inp, result, is_error)
+
+        agent.on_tool = count
+        start = time.time()
+        try:
+            r = agent.run(task.prompt)
+            final, stop, turns, usage, cost = r.final_text, r.stop_reason, r.turns, r.usage, r.cost_usd
+            level, providers = str(r.level), r.providers_used
+        except Exception as exc:  # an API error fails the trial, not the whole run
+            final, stop, turns, usage, cost = f"{type(exc).__name__}: {exc}", "error", 0, None, None
+            level, providers = str(agent.level), []
+        seconds = time.time() - start
+        passed, reasons, check_out = grade(task, ws, final, stop)
+        if seconds > task.timeout_s:
+            passed, reasons = False, reasons + [f"took {seconds:.0f}s > {task.timeout_s}s"]
+        return TrialResult(task.name, trial, passed, reasons, stop, turns, calls["n"], calls["err"],
+                           usage.input_tokens + usage.cache_read_input_tokens if usage else 0,
+                           usage.output_tokens if usage else 0, cost, round(seconds, 1), level, providers,
+                           final[:2000], check_out)
+
+
+def run_suite(tasks: list[EvalTask], make_agent: AgentFactory, out_dir: Path, trials: int = 1,
+              meta: dict[str, Any] | None = None, on_result: Callable[[TrialResult], None] | None = None
+              ) -> list[TrialResult]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "meta.json").write_text(json.dumps({"started": time.time(), "trials": trials,
+                                                   "tasks": [t.name for t in tasks], **(meta or {})}, indent=1))
+    results = []
+    with (out_dir / "results.jsonl").open("a") as f:
+        for task in tasks:
+            for i in range(1, trials + 1):
+                res = run_trial(task, i, make_agent, out_dir)
+                results.append(res)
+                f.write(json.dumps(asdict(res), ensure_ascii=False) + "\n")
+                f.flush()
+                if on_result:
+                    on_result(res)
+    (out_dir / "summary.md").write_text(summarize(results, meta))
+    return results
+
+
+def load_results(run_dir: str | Path) -> list[TrialResult]:
+    lines = (Path(run_dir) / "results.jsonl").read_text().splitlines()
+    return [TrialResult(**json.loads(x)) for x in lines if x.strip()]
+
+
+def _by_task(results: list[TrialResult]) -> dict[str, list[TrialResult]]:
+    out: dict[str, list[TrialResult]] = {}
+    for r in results:
+        out.setdefault(r.task, []).append(r)
+    return out
+
+
+def summarize(results: list[TrialResult], meta: dict[str, Any] | None = None) -> str:
+    by_task = _by_task(results)
+    lines = []
+    if meta:
+        lines.append("  ".join(f"{k}={v}" for k, v in meta.items()))
+        lines.append("")
+    lines += ["| task | pass | turns | tool calls (errors) | tokens in/out | time | notes |",
+              "|---|---|---|---|---|---|---|"]
+    for name, rs in by_task.items():
+        n_pass = sum(r.passed for r in rs)
+        notes = "; ".join(sorted({x for r in rs for x in r.reasons}))[:120]
+        lines.append(
+            f"| {name} | {n_pass}/{len(rs)} | {statistics.mean(r.turns for r in rs):.1f} | "
+            f"{statistics.mean(r.tool_calls for r in rs):.1f} ({statistics.mean(r.tool_errors for r in rs):.1f}) | "
+            f"{statistics.mean(r.input_tokens for r in rs):,.0f}/{statistics.mean(r.output_tokens for r in rs):,.0f} | "
+            f"{statistics.mean(r.seconds for r in rs):.0f}s | {notes} |")
+    total = len(results)
+    passed = sum(r.passed for r in results)
+    tasks_any = sum(any(r.passed for r in rs) for rs in by_task.values())
+    tasks_all = sum(all(r.passed for r in rs) for rs in by_task.values())
+    costs = [r.cost_usd for r in results]
+    cost = f"${sum(costs):.4f}" if all(c is not None for c in costs) else "unknown"
+    lines += ["", f"**pass rate {passed}/{total} ({100 * passed / max(total, 1):.0f}%)**  ·  "
+                  f"tasks solved at least once (pass@k) {tasks_any}/{len(by_task)}  ·  "
+                  f"solved every time (pass^k) {tasks_all}/{len(by_task)}  ·  "
+                  f"cost {cost}  ·  time {sum(r.seconds for r in results):.0f}s"]
+    return "\n".join(lines) + "\n"
+
+
+def compare(a_dir: str | Path, b_dir: str | Path) -> str:
+    a, b = _by_task(load_results(a_dir)), _by_task(load_results(b_dir))
+    lines = [f"A = {a_dir}", f"B = {b_dir}", "", "| task | A | B | change |", "|---|---|---|---|"]
+    for name in sorted(set(a) | set(b)):
+        ra, rb = a.get(name, []), b.get(name, [])
+        pa = sum(r.passed for r in ra) / len(ra) if ra else None
+        pb = sum(r.passed for r in rb) / len(rb) if rb else None
+        fmt = lambda p, rs: "-" if p is None else f"{sum(r.passed for r in rs)}/{len(rs)}"  # noqa: E731
+        change = "" if pa is None or pb is None or pa == pb else ("better" if pb > pa else "WORSE")
+        lines.append(f"| {name} | {fmt(pa, ra)} | {fmt(pb, rb)} | {change} |")
+    tot = lambda d: sum(r.passed for rs in d.values() for r in rs) / max(sum(len(rs) for rs in d.values()), 1)  # noqa: E731
+    lines += ["", f"overall: A {100 * tot(a):.0f}%  ->  B {100 * tot(b):.0f}%"]
+    return "\n".join(lines) + "\n"

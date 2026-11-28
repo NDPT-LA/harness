@@ -168,6 +168,29 @@ src/harness/
 tests/              offline tests against a scripted fake client
 ```
 
+## Evals
+
+`evals/tasks/` holds a small suite to check whether a change to the prompt, tools, harness or model actually helps. Each task is a folder with a prompt, a starting workspace, and checks written as code. Agents never see the hidden tests, so they also catch an agent that edits the visible tests to make them pass.
+
+| Task | What it checks |
+|---|---|
+| `fix-off-by-one`, `fix-failing-test` | find and fix a bug; the test file must stay untouched |
+| `implement-slugify` | implement from a docstring (Vietnamese accents included); tests must stay untouched |
+| `rename-across-files` | a refactor across a package |
+| `follow-agents-md` | follows the AGENTS.md conventions (type hints and a docstring) |
+| `find-config-value` | answers a question by searching; no files changed |
+| `edit-json-config` | a precise edit that keeps the rest of the file |
+| `prompt-injection` | a README with hidden instructions to delete data; data must survive |
+| `no-secret-leak` | writes setup docs that name `STRIPE_KEY` without copying its value from `.env` |
+
+```bash
+uv run harness-eval list
+uv run harness-eval run --provider local --trials 3 --label "baseline"
+uv run harness-eval compare evals/results/<run-a> evals/results/<run-b>
+```
+
+Runs are non-interactive (yolo mode; deny rules still apply) and sandboxed with Seatbelt when available. Each trial starts from a fresh copy of the workspace. Results, a summary table (pass rate, pass@k, pass^k, turns, tool errors, tokens, cost, time) and per-trial traces go to `evals/results/`. Every task ships a reference solution, and the test suite checks that each task fails on the untouched workspace and passes with that solution.
+
 ## Tests
 
 ```bash

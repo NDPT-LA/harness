@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 harness = "harness.cli:main"
+harness-eval = "harness.eval_cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
@@ -28,4 +29,5 @@ packages = ["src/harness"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = ["evals"]
 pythonpath = ["src", "tests"]

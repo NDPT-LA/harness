@@ -1,3 +1,4 @@
+import pytest
 """Sensitivity detection, routing, and provider switching mid-conversation."""
 
 import json
@@ -310,3 +311,13 @@ def test_tool_call_extras_round_trip_to_the_same_provider(tmp_path):
     agent_transcript.run("read")
     rendered = other.render("sys", agent_transcript.transcript)
     assert "extra_content" not in rendered[2]["tool_calls"][0]
+
+
+def test_providers_missing_from_order_still_load(tmp_path):
+    f = tmp_path / "h.toml"
+    f.write_text('[routing]\norder = ["b"]\n[providers.a]\npreset = "ollama"\nmodel = "m1"\n'
+                 '[providers.b]\npreset = "ollama"\nmodel = "m2"\n')
+    assert [p.id for p in load_config(f).router.providers] == ["b", "a"]
+    f.write_text('[routing]\norder = ["nope"]\n[providers.a]\npreset = "ollama"\nmodel = "m1"\n')
+    with pytest.raises(ValueError):
+        load_config(f)

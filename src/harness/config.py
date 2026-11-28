@@ -126,7 +126,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         specs[pid] = {**specs.get(pid, {}), **extra}
 
     routing = data.get("routing", {})
-    order = routing.get("order", list(specs))
+    # `order` sets routing preference; providers it leaves out still load (last).
+    order = list(routing.get("order", []))
+    unknown = [pid for pid in order if pid not in specs]
+    if unknown:
+        raise ValueError(f"routing.order names unknown provider(s): {unknown}")
+    order += [pid for pid in specs if pid not in order]
     providers = [build_provider(pid, specs[pid]) for pid in order]
     router = Router(providers, default=routing.get("default"))
 

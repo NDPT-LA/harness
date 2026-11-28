@@ -1,0 +1,3 @@
+prompt = "Rename the function get_usr to get_user everywhere in the shop package (definition and every call site). Behaviour must not change."
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py && ! grep -rn 'get_usr' shop"
+tags = ["coding", "refactor", "search"]

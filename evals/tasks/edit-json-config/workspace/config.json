@@ -1,0 +1,10 @@
+{
+  "name": "shop-api",
+  "port": 8080,
+  "cache": {
+    "enabled": false,
+    "ttl_seconds": 60,
+    "backend": "redis"
+  },
+  "features": ["search", "checkout"]
+}

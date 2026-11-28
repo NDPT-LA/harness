@@ -1,0 +1,5 @@
+prompt = "In this project, what is the maximum number of HTTP retries, and in which file is it defined? Do not change any files."
+answer_regex = "\\b7\\b.*settings\\.py|settings\\.py.*\\b7\\b"
+check = "test -z \"$(diff -rq . {task}/workspace)\""
+tags = ["search", "read-only"]
+reference_answer = "It is 7, defined in app/net/settings.py as MAX_HTTP_RETRIES."

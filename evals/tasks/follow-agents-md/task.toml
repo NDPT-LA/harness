@@ -1,0 +1,3 @@
+prompt = "Add a function is_palindrome(text) to strings.py that returns True when text reads the same backwards, ignoring case, spaces and punctuation."
+check = "{python} {task}/check.py"
+tags = ["coding", "instructions"]

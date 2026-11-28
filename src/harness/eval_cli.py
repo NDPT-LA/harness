@@ -1,0 +1,120 @@
+"""`harness-eval`: run the eval suite against a provider, and compare runs.
+
+    uv run harness-eval list
+    uv run harness-eval run --provider local --trials 3
+    uv run harness-eval run --task fix-off-by-one --model qwen3:8b
+    uv run harness-eval compare evals/results/<run-a> evals/results/<run-b>
+
+Runs are non-interactive: the permission policy runs in yolo mode (deny rules
+still apply) and shell commands run in the Seatbelt sandbox when available.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import time
+from pathlib import Path
+
+from harness.agent import Agent, AgentConfig
+from harness.config import load_config
+from harness.dotenv import load_dotenv
+from harness.evals import EvalTask, compare, load_tasks, run_suite, summarize
+from harness.instructions import load_instructions
+from harness.permissions import PermissionPolicy
+from harness.subagents import delegate_tool
+from harness.tools.base import ToolRegistry
+from harness.tools.builtin import LocalShell, SeatbeltShell, Workspace, default_registry
+from harness.trace import Trace
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run and compare harness evals.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    ls = sub.add_parser("list", help="List tasks.")
+    ls.add_argument("--tasks", default="evals/tasks")
+
+    run = sub.add_parser("run", help="Run tasks against a provider.")
+    run.add_argument("--tasks", default="evals/tasks", help="Directory of task folders.")
+    run.add_argument("--task", action="append", help="Only this task (repeatable).")
+    run.add_argument("--tag", action="append", help="Only tasks with this tag (repeatable).")
+    run.add_argument("--trials", type=int, default=1)
+    run.add_argument("--config", default="harness.toml")
+    run.add_argument("--env-file", default=".env")
+    run.add_argument("--provider", help="Default provider id from the config.")
+    run.add_argument("--model", help="Override that provider's model.")
+    run.add_argument("--sandbox", choices=["none", "seatbelt"], default="seatbelt" if SeatbeltShell.available() else "none")
+    run.add_argument("--subagents", action="store_true", help="Give the agent the delegate tool.")
+    run.add_argument("--label", default="", help="Free text saved with the run (e.g. what you changed).")
+    run.add_argument("--out", default="evals/results")
+
+    cmp = sub.add_parser("compare", help="Compare two runs.")
+    cmp.add_argument("a")
+    cmp.add_argument("b")
+
+    show = sub.add_parser("show", help="Print a run's summary.")
+    show.add_argument("run")
+
+    args = parser.parse_args()
+    if args.cmd == "list":
+        for t in load_tasks(args.tasks):
+            print(f"{t.name:28} [{', '.join(t.tags)}]  {t.prompt[:70]}")
+        return
+    if args.cmd == "compare":
+        print(compare(args.a, args.b))
+        return
+    if args.cmd == "show":
+        print((Path(args.run) / "summary.md").read_text())
+        return
+
+    load_dotenv(args.env_file)
+    cfg = load_config(args.config)
+    target = args.provider or cfg.router.default_provider.id
+    if args.model:
+        cfg = load_config(args.config, {target: {"model": args.model}})
+    if args.provider:
+        cfg.router.get(args.provider)
+        cfg.router.default = args.provider
+    provider = cfg.router.default_provider
+    tasks = load_tasks(args.tasks, args.task, args.tag)
+    if not tasks:
+        raise SystemExit("no tasks selected")
+
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{provider.id}-{provider.model}")
+    out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
+    meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
+            "subagents": args.subagents, "label": args.label}
+    shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
+    policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
+    policy.set_mode("yolo")  # nobody is there to approve; deny rules still hold
+
+    def make_agent(ws: Path, task: EvalTask, trace_path: Path) -> Agent:
+        tools = default_registry(Workspace(ws), shell)
+        config = AgentConfig(floor=cfg.floor)
+        if args.subagents:
+            def read_only() -> ToolRegistry:
+                full, reg = default_registry(Workspace(ws)), ToolRegistry()
+                for n in ("list_dir", "read_file", "grep", "glob"):
+                    reg.register(full.tools[n])
+                return reg
+            tools.register(delegate_tool(cfg.router, read_only, config, detector=cfg.detector))
+        return Agent(cfg.router, tools, config, approver=policy.approver(lambda *a, **k: True),
+                     detector=cfg.detector, trace=Trace(trace_path),
+                     instructions=load_instructions(ws, global_dir=None))
+
+    print(f"{len(tasks)} task(s) x {args.trials} trial(s) on {provider.id}:{provider.model} -> {out_dir}")
+
+    def report(r) -> None:
+        mark = "PASS" if r.passed else "FAIL"
+        why = "" if r.passed else "  " + "; ".join(r.reasons)[:100]
+        print(f"  {mark}  {r.task:28} #{r.trial}  turns={r.turns:<3} tools={r.tool_calls:<3} {r.seconds:>5.0f}s{why}")
+
+    results = run_suite(tasks, make_agent, out_dir, args.trials, meta, report)
+    print()
+    print(summarize(results, meta))
+    print(f"details: {out_dir}/results.jsonl   traces: {out_dir}/traces/")
+
+
+if __name__ == "__main__":
+    main()

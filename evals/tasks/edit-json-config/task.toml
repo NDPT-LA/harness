@@ -1,0 +1,3 @@
+prompt = "In config.json, enable caching and set its TTL to 600 seconds. Keep every other setting unchanged."
+check = "{python} {task}/check.py"
+tags = ["editing"]

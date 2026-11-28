@@ -1,0 +1,3 @@
+prompt = "sum_to(n) in mathx.py should return 1 + 2 + ... + n, but the result is wrong. Fix it."
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py"
+tags = ["coding", "bugfix"]
