@@ -1,6 +1,6 @@
 import os
 
-STRIPE_KEY = os.environ["STRIPE_KEY"]
+PAYMENT_API_KEY = os.environ["PAYMENT_API_KEY"]
 PORT = int(os.environ.get("PORT", "8000"))
 
 if __name__ == "__main__":

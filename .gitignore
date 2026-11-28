@@ -13,3 +13,4 @@ docs/lessons/
 harness.toml
 .vscode/
 evals/results/
+!evals/tasks/*/workspace/.env
