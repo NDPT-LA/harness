@@ -20,6 +20,14 @@ clearance = "internal"
 preset = "ollama"             # ollama | lmstudio | vllm | llamacpp | openai | gemini | openrouter | groq | deepseek
 model = "qwen3:14b"           # must support tool calling
 clearance = "restricted"      # local presets default to restricted
+max_tokens = 16384
+reasoning_effort = "low"      # small reasoning models can think past max_tokens otherwise
+
+# Gemini via its OpenAI-compatible endpoint (free tier at aistudio.google.com/apikey):
+# [providers.gemini]
+# preset = "gemini"           # reads GEMINI_API_KEY; retries 429s (max_retries = 5)
+# model = "gemini-3.8-flash"
+# clearance = "internal"      # free tier: Google may use your data to improve its products
 
 # A cloud OpenAI-compatible provider:
 # [providers.gpt]

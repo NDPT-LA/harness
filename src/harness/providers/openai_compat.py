@@ -26,6 +26,11 @@ class OpenAIConfig:
     model: str
     max_tokens: int | None = 8192
     temperature: float | None = None
+    # For reasoning models (qwen3, gpt-5, gemini 2.5, deepseek-r1 ...):
+    # "low" | "medium" | "high" (Ollama also accepts "none"). Small local
+    # models can spend the whole max_tokens budget thinking; "low" helps.
+    # Leave unset for non-reasoning models (e.g. llama3.2): servers reject it.
+    reasoning_effort: str | None = None
     stream: bool = True
     # Ask for a usage chunk at the end of the stream. Turn off for servers
     # that reject `stream_options`.
@@ -56,11 +61,17 @@ class OpenAICompatProvider:
             elif isinstance(m, AssistantMessage):
                 msg: dict[str, Any] = {"role": "assistant", "content": m.text or None}
                 if m.tool_calls:
-                    msg["tool_calls"] = [{
-                        "id": c.id,
-                        "type": "function",
-                        "function": {"name": c.name, "arguments": json.dumps(c.input, ensure_ascii=False)},
-                    } for c in m.tool_calls]
+                    same_provider = m.raw_provider == self.id
+                    msg["tool_calls"] = []
+                    for c in m.tool_calls:
+                        call = {
+                            "id": c.id,
+                            "type": "function",
+                            "function": {"name": c.name, "arguments": json.dumps(c.input, ensure_ascii=False)},
+                        }
+                        if same_provider and c.extra:
+                            call.update(c.extra)  # e.g. Gemini thought signatures, echoed verbatim
+                        msg["tool_calls"].append(call)
                 if msg["content"] is None and "tool_calls" not in msg:
                     msg["content"] = ""
                 out.append(msg)
@@ -88,6 +99,8 @@ class OpenAICompatProvider:
             req["max_tokens"] = cfg.max_tokens
         if cfg.temperature is not None:
             req["temperature"] = cfg.temperature
+        if cfg.reasoning_effort:
+            req["reasoning_effort"] = cfg.reasoning_effort
         if cfg.stream:
             req["stream"] = True
             if cfg.stream_usage:
@@ -105,8 +118,8 @@ class OpenAICompatProvider:
             resp = self.client.chat.completions.create(**req)
             choice = resp.choices[0]
             text = choice.message.content or ""
-            raw_calls = [{"id": c.id, "name": c.function.name, "arguments": c.function.arguments or ""}
-                         for c in (choice.message.tool_calls or [])]
+            raw_calls = [{"id": c.id, "name": c.function.name, "arguments": c.function.arguments or "",
+                          "extra": _extras(c)} for c in (choice.message.tool_calls or [])]
             finish = choice.finish_reason
             usage = _usage(getattr(resp, "usage", None))
 
@@ -145,7 +158,8 @@ class OpenAICompatProvider:
                 if on_delta:
                     on_delta("text", delta.content)
             for tc in delta.tool_calls or []:
-                slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": "", "extra": {}})
+                slot["extra"].update(_extras(tc))
                 if tc.id:
                     slot["id"] = tc.id
                 if tc.function and tc.function.name:
@@ -176,13 +190,23 @@ def _usage(u: Any) -> Usage:
                  cache_read_input_tokens=cached)
 
 
-def _parse_call(index: int, raw: dict[str, str]) -> ToolCall:
+_STANDARD_CALL_FIELDS = {"id", "index", "type", "function"}
+
+
+def _extras(tool_call: Any) -> dict[str, Any]:
+    """Non-standard fields on a tool call (the SDK keeps them in model_extra)."""
+    extra = getattr(tool_call, "model_extra", None) or {}
+    return {k: v for k, v in extra.items() if k not in _STANDARD_CALL_FIELDS and v is not None}
+
+
+def _parse_call(index: int, raw: dict[str, Any]) -> ToolCall:
     call_id = raw.get("id") or f"call_{index}"
     args = raw.get("arguments") or "{}"
+    extra = raw.get("extra") or None
     try:
         parsed = json.loads(args)
         if not isinstance(parsed, dict):
             raise ValueError("arguments must be a JSON object")
-        return ToolCall(call_id, raw.get("name", ""), parsed)
+        return ToolCall(call_id, raw.get("name", ""), parsed, extra=extra)
     except ValueError as exc:
-        return ToolCall(call_id, raw.get("name", ""), {}, parse_error=f"{exc}: {args[:500]}")
+        return ToolCall(call_id, raw.get("name", ""), {}, parse_error=f"{exc}: {args[:500]}", extra=extra)

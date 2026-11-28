@@ -56,6 +56,8 @@ export ANTHROPIC_API_KEY=sk-ant-...      # or: ant auth login
 uv run harness --workspace ./sandbox     # Claude only (cleared for internal)
 ```
 
+API keys can go in a `.env` file (gitignored; see `.env.example`), which the CLI loads at startup.
+
 With a local model for sensitive data:
 
 ```bash
@@ -149,10 +151,24 @@ tests/              offline tests against a scripted fake client
 ## Tests
 
 ```bash
-uv run pytest
+uv run pytest                                          # offline, no API key
+HARNESS_LIVE_MODEL=qwen3:4b uv run pytest tests/live   # against a running Ollama
 ```
 
-The tests run offline: a scripted fake client replays model responses, so you can test edge cases such as path escapes, truncated tool calls, policy denials and runaway loops without an API key.
+The offline tests use a scripted fake client that replays model responses, so you can test edge cases such as path escapes, truncated tool calls, policy denials and runaway loops without an API key.
+
+### Tested models
+
+End-to-end runs (read a file, write and run code, cloud→local escalation on a secret, blocking when nothing is cleared):
+
+| Model | Via | Result | Notes |
+|---|---|---|---|
+| `qwen3:1.7b`, `qwen3:4b` | Ollama | 4/4 | use `reasoning_effort = "low"`, or the model can think past `max_tokens` |
+| `qwen3.5:2b`, `gemma4:e4b` | Ollama | 4/4 | |
+| `llama3.2:3b` | Ollama | 3/4 | sometimes describes code instead of calling the tool; do not set `reasoning_effort` |
+| `gemini-3.8-flash`, `gemini-3.5-flash` | Gemini API (OpenAI endpoint) | pass | free tier: about 20 requests/day per model; tool calls carry thought signatures that are echoed back |
+
+With Gemini as the cloud provider and `qwen3:4b` as the local one, reading `.env` moved the session to Ollama mid-task. Gemini received three requests, and none of them contained the secret.
 
 ## License
 

@@ -62,3 +62,8 @@ def test_memory_persists_across_agents(tmp_path):
         Agent(claude(client), reg).run(task)
     assert "user likes tabs" in client.requests[1]["messages"][-1]["content"][0]["content"]
     assert client.requests[0]["tools"] == [{"type": "memory_20250818", "name": "memory"}]
+
+
+def test_view_defaults_to_root(reg):
+    assert "Directory /memories" in run(reg, command="view").content
+    assert "Directory /memories" in run(reg, command="view", path="").content

@@ -223,6 +223,8 @@ MEMORY_DESCRIPTION = (
 def memory_tool(store: MemoryStore) -> Tool:
     def run(args: MemoryInput, ctx: ToolContext) -> ToolOutcome:
         data = {k: v for k, v in args.model_dump().items() if v is not None}
+        if data["command"] == "view" and not data.get("path"):
+            data["path"] = VIRTUAL_ROOT  # smaller models often omit it
         return store.run(MemoryCommand.model_validate(data), level=ctx.level)
 
     return Tool(

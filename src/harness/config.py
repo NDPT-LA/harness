@@ -48,14 +48,14 @@ PRESETS: dict[str, dict[str, Any]] = {
                  "clearance": "restricted", "price_input": 0, "price_output": 0},
     "openai": {"type": "openai", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY"},
     "gemini": {"type": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-               "api_key_env": "GEMINI_API_KEY"},
+               "api_key_env": "GEMINI_API_KEY", "max_retries": 5},
     "openrouter": {"type": "openai", "base_url": "https://openrouter.ai/api/v1",
                    "api_key_env": "OPENROUTER_API_KEY"},
     "groq": {"type": "openai", "base_url": "https://api.groq.com/openai/v1", "api_key_env": "GROQ_API_KEY"},
     "deepseek": {"type": "openai", "base_url": "https://api.deepseek.com/v1", "api_key_env": "DEEPSEEK_API_KEY"},
 }
 
-_CONNECTION_KEYS = {"type", "preset", "base_url", "api_key", "api_key_env", "clearance"}
+_CONNECTION_KEYS = {"type", "preset", "base_url", "api_key", "api_key_env", "clearance", "max_retries", "timeout"}
 
 
 @dataclass
@@ -74,6 +74,11 @@ def _dataclass_kwargs(cls: type, spec: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in spec.items() if k in names}
 
 
+def _client_opts(spec: dict[str, Any]) -> dict[str, Any]:
+    """SDK client options: base_url, max_retries (429/5xx back off and retry), timeout (s)."""
+    return {k: spec[k] for k in ("base_url", "max_retries", "timeout") if k in spec}
+
+
 def build_provider(pid: str, spec: dict[str, Any]) -> Provider:
     spec = dict(spec)
     if "preset" in spec:
@@ -88,8 +93,7 @@ def build_provider(pid: str, spec: dict[str, Any]) -> Provider:
         import anthropic
 
         key = os.environ.get(spec["api_key_env"]) if "api_key_env" in spec else None
-        client = anthropic.Anthropic(**({"api_key": key} if key else {}), **(
-            {"base_url": spec["base_url"]} if "base_url" in spec else {}))
+        client = anthropic.Anthropic(**({"api_key": key} if key else {}), **_client_opts(spec))
         return AnthropicProvider(client.beta.messages, AnthropicConfig(**_dataclass_kwargs(AnthropicConfig, spec)),
                                  id=pid, clearance=clearance)
 
@@ -103,7 +107,7 @@ def build_provider(pid: str, spec: dict[str, Any]) -> Provider:
             key = os.environ.get(spec["api_key_env"])
             if not key:
                 raise ValueError(f"provider {pid!r}: set the {spec['api_key_env']} environment variable")
-        client = openai.OpenAI(base_url=spec.get("base_url"), api_key=key or "none")
+        client = openai.OpenAI(api_key=key or "none", **_client_opts(spec))
         return OpenAICompatProvider(client, OpenAIConfig(**_dataclass_kwargs(OpenAIConfig, spec)),
                                     id=pid, clearance=clearance)
 

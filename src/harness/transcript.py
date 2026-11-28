@@ -25,6 +25,9 @@ class ToolCall:
     input: dict[str, Any]
     # Set when the provider could not parse the arguments as JSON.
     parse_error: str | None = None
+    # Provider-specific fields that must be echoed back unchanged to the same
+    # provider (e.g. Gemini's `extra_content.google.thought_signature`).
+    extra: dict[str, Any] | None = None
 
 
 @dataclass

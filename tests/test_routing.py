@@ -268,3 +268,45 @@ floor = "internal"
     assert str(local_p.client.base_url).startswith("http://localhost:11434")
     assert cfg.floor is Level.INTERNAL
     assert cfg.detector.classify("", "data/customers/list.csv")[0] is Level.CONFIDENTIAL
+
+
+def test_memory_tool_gets_a_json_schema_on_openai_providers(tmp_path):
+    reg = ToolRegistry()
+    reg.register(memory_tool(MemoryStore(tmp_path / "mem")))
+    client = FakeOpenAI(("", [("c1", "memory", '{"command": "create", "path": "/memories/a.md", '
+                                              '"file_text": "tabs"}')], "tool_calls"),
+                        ("saved", [], "stop"))
+    r = Agent(local_provider(client), reg).run("remember tabs")
+    fn = client.requests[0]["tools"][0]["function"]
+    assert fn["name"] == "memory" and "command" in fn["parameters"]["properties"]
+    assert r.final_text == "saved" and (tmp_path / "mem" / "a.md").read_text() == "tabs"
+
+
+def test_tool_call_extras_round_trip_to_the_same_provider(tmp_path):
+    """Gemini 3 rejects a follow-up unless each tool call's thought signature comes back."""
+    sig = {"extra_content": {"google": {"thought_signature": "SIG=="}}}
+
+    class WithExtras(FakeOpenAI):
+        def _create(self, **kw):
+            chunks = list(super()._create(**kw))
+            for ch in chunks:
+                for c in ch.choices:
+                    for tc in c.delta.tool_calls or []:
+                        if tc.id:
+                            tc.model_extra = dict(sig)
+            return iter(chunks)
+
+    (tmp_path / "a.txt").write_text("x")
+    client = WithExtras(("", [("c1", "read_file", '{"path": "a.txt"}')], "tool_calls"), ("ok", [], "stop"))
+    Agent(local_provider(client), default_registry(Workspace(tmp_path))).run("read")
+    call = client.requests[1]["messages"][2]["tool_calls"][0]
+    assert call["extra_content"] == sig["extra_content"]
+
+    # A different provider rendering the same history must not receive them.
+    other = OpenAICompatProvider(FakeOpenAI(), OpenAIConfig(model="m"), id="other")
+    agent_transcript = Agent(local_provider(WithExtras(
+        ("", [("c1", "read_file", '{"path": "a.txt"}')], "tool_calls"), ("ok", [], "stop"))),
+        default_registry(Workspace(tmp_path)))
+    agent_transcript.run("read")
+    rendered = other.render("sys", agent_transcript.transcript)
+    assert "extra_content" not in rendered[2]["tool_calls"][0]

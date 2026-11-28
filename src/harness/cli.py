@@ -10,6 +10,7 @@ from typing import Any
 
 from harness.agent import Agent, AgentConfig
 from harness.config import load_config
+from harness.dotenv import load_dotenv
 from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
 from harness.subagents import UsageSink, delegate_tool
@@ -61,6 +62,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="A provider-neutral agent harness.")
     parser.add_argument("--workspace", default="./sandbox", help="Directory the agent may touch.")
     parser.add_argument("--config", default="harness.toml", help="Providers, routing and sensitivity rules.")
+    parser.add_argument("--env-file", default=".env", help="Load API keys from this file.")
     parser.add_argument("--provider", help="Use this provider id from the config as the default.")
     parser.add_argument("--model", help="Override the default provider's model.")
     parser.add_argument("--level", choices=[str(lv) for lv in Level],
@@ -72,10 +74,14 @@ def main() -> None:
                         help="Persistent memory directory ('' to disable).")
     args = parser.parse_args()
 
-    cfg = load_config(args.config)
-    target = args.provider or cfg.router.default_provider.id
-    if args.model:
-        cfg = load_config(args.config, {target: {"model": args.model}})
+    load_dotenv(args.env_file)
+    try:
+        cfg = load_config(args.config)
+        target = args.provider or cfg.router.default_provider.id
+        if args.model:
+            cfg = load_config(args.config, {target: {"model": args.model}})
+    except ValueError as exc:
+        raise SystemExit(f"config error: {exc}")
     if args.provider:
         cfg.router.get(args.provider)  # KeyError for an unknown id
         cfg.router.default = args.provider
@@ -134,11 +140,25 @@ def main() -> None:
             continue
         _reset_stream()
         sub_tokens, sub_cost = sink.usage.total, sink.cost_usd
-        result = agent.run(task)
+        try:
+            result = agent.run(task)
+        except KeyboardInterrupt:
+            print("\n[interrupted]")
+            continue
+        except Exception as exc:  # API errors (rate limits, bad model id ...): report, keep the REPL
+            status = getattr(exc, "status_code", None)
+            print(f"\n{BOLD}[error]{RESET} {type(exc).__name__}{f' {status}' if status else ''}: {str(exc)[:400]}")
+            if status == 429:
+                print("rate limited - wait a bit and retry, or raise max_retries for this provider.")
+            continue
         u = result.usage
         sub_tokens, sub_cost = sink.usage.total - sub_tokens, sink.cost_usd - sub_cost
         if result.stop_reason == "blocked":
             print(f"\n{BOLD}[blocked]{RESET} {result.final_text}")
+        elif result.stop_reason == "max_tokens":
+            print(f"\n{BOLD}[max_tokens]{RESET} the model hit its output limit"
+                  + (" before answering (often: a reasoning model thinking too long). Raise max_tokens "
+                     "or set reasoning_effort = \"low\" for this provider." if not result.final_text else "."))
         cost = result.cost_usd
         cost_s = f" | ${cost + sub_cost:.4f}" if cost is not None and sink.cost_known else " | cost unknown"
         if sub_tokens:

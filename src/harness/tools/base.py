@@ -54,8 +54,11 @@ class Tool:
     wants_context: bool = False
 
     def definition(self) -> dict[str, Any]:
-        if self.native_definition is not None:
-            return dict(self.native_definition)
+        """Generic JSON-Schema definition (works with every provider).
+
+        Providers that know an Anthropic-defined tool use `native_definition`
+        instead; this method never returns it.
+        """
         schema = self.input_model.model_json_schema()
         schema.pop("title", None)
         schema["additionalProperties"] = False
@@ -77,7 +80,8 @@ class ToolRegistry:
 
     def definitions(self) -> list[dict[str, Any]]:
         # Sorted for a deterministic order: keeps the prompt-cache prefix stable.
-        return [self.tools[name].definition() for name in sorted(self.tools)]
+        return [self.tools[name].native_definition or self.tools[name].definition()
+                for name in sorted(self.tools)]
 
     def get(self, name: str) -> Tool | None:
         return self.tools.get(name)
