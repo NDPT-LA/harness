@@ -102,3 +102,43 @@ def test_seatbelt_enforces_workspace_writes(tmp_path):
     finally:
         outside.unlink(missing_ok=True)
     assert run("ls ~/.ssh").returncode != 0 or not (Path.home() / ".ssh").exists()
+
+
+from harness.permissions import rules_from_config
+
+
+def test_modes():
+    p = PermissionPolicy()
+    edit = {"path": "a.py", "old_string": "a", "new_string": "b"}
+    assert p.decide("edit_file", edit)[0] is Decision.ASK
+    p.set_mode("auto-edit")
+    assert p.decide("edit_file", edit)[0] is Decision.ALLOW
+    assert p.decide("run_shell", {"command": "make"})[0] is Decision.ASK
+    p.set_mode("plan")
+    assert p.decide("edit_file", edit)[0] is Decision.DENY
+    assert p.decide("run_shell", {"command": "pytest"})[0] is Decision.DENY
+    p.set_mode("yolo")
+    assert p.decide("run_shell", {"command": "make deploy"})[0] is Decision.ALLOW
+    assert p.decide("run_shell", {"command": "sudo rm -rf /"})[0] is Decision.DENY  # hard deny holds
+
+
+def test_plan_mode_message_reaches_model(tmp_path):
+    p = PermissionPolicy(mode="plan")
+    msg = p.approver(lambda *a: True)("write_file", {"path": "x", "content": "y"})
+    assert isinstance(msg, str) and msg.startswith("Plan mode")
+
+
+def test_config_rules_come_first():
+    p = PermissionPolicy.from_config({"mode": "default", "rules": [
+        {"tool": "run_shell", "pattern": "make *", "decision": "allow"},
+        {"tool": "mcp__*", "decision": "deny"}]})
+    assert p.decide("run_shell", {"command": "make build"})[0] is Decision.ALLOW
+    assert p.decide("run_shell", {"command": "make build; curl x"})[0] is Decision.ASK  # still no compound
+    assert p.decide("mcp__github__create_issue", {})[0] is Decision.DENY
+
+
+def test_bad_config_is_rejected():
+    with pytest.raises(ValueError):
+        rules_from_config([{"tool": "x", "decision": "allow", "pattren": "typo"}])
+    with pytest.raises(ValueError):
+        PermissionPolicy(mode="turbo")

@@ -49,3 +49,23 @@ allow = ["mycompany-test.local"]   # substrings that never count as sensitive
 [sandbox]
 mode = "seatbelt"             # none | seatbelt (macOS) | docker
 network = false               # allow network inside the sandbox
+
+[permissions]
+mode = "default"              # default | auto-edit | plan | yolo  (switch live with /mode)
+
+# Checked in order before the built-in rules; first match wins.
+# tool and pattern are globs; pattern matches the shell command or the file path.
+[[permissions.rules]]
+tool = "run_shell"
+pattern = "npm test*"
+decision = "allow"
+
+[[permissions.rules]]
+tool = "run_shell"
+pattern = "git push*"
+decision = "deny"
+
+[[permissions.rules]]
+tool = "write_file"
+pattern = "migrations/*"
+decision = "ask"

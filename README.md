@@ -47,8 +47,8 @@ Regexes miss paraphrased secrets, so treat path rules and the session floor as t
 - **Agent loop.** Handles every `stop_reason` (`tool_use`, `end_turn`, `max_tokens`, `refusal`, `pause_turn`, `compaction`). Parallel tool calls come back as one message. History is append-only, the number of turns is capped, and tool errors are sent back to the model instead of crashing the loop.
 - **Streaming.** Text and reasoning summaries stream live. Tool inputs stream as they are generated, are checked against pydantic schemas on arrival, and a turn is retried if its tool JSON cannot be parsed.
 - **Context management.** Server-side compaction, with optional clearing of old tool results. Token counting via `/tokens`. Prompt caching works because the request prefix never changes between turns.
-- **Permissions.** Ordered allow / ask / deny rules. Shell commands chained with `;`, `&&`, `|`, `$(…)` or redirects are never auto-allowed. A denial reaches the model with its reason.
-- **Sandbox.** File tools cannot leave the workspace. Optionally, shell commands run in a throwaway Docker container with no network, resource limits and only the workspace mounted.
+- **Permissions.** Ordered allow / ask / deny rules (add your own under `[[permissions.rules]]` in `harness.toml`; tool and pattern are globs) and four modes, switchable live with `/mode`: `default`, `auto-edit` (file edits do not ask), `plan` (read-only; the model is told to present a plan), `yolo` (nothing asks; deny rules still hold). Shell commands chained with `;`, `&&`, `|`, `$(…)` or redirects are never auto-allowed. A denial reaches the model with its reason.
+- **Sandbox.** File tools cannot leave the workspace. Shell commands can run under macOS Seatbelt (`--sandbox seatbelt`: writes only inside the workspace and temp, `.git` read-only, `~/.ssh`, `~/.aws`, `~/.config` and the like unreadable, no network) or in a throwaway Docker container (`--sandbox docker`). `--network` allows network access.
 - **Memory.** Persistent memory across sessions, stored in a local directory. Claude uses its built-in `memory_20250818` tool; other providers get an equivalent schema.
 - **Sub-agents.** A `delegate` tool runs a task in a fresh agent with read-only tools and its own context, and returns only its report. Several delegations in one turn run in parallel.
 - **Observability.** A JSONL trace of every event (one file per sub-agent) and per-task token and dollar cost.
@@ -86,10 +86,13 @@ you> create fizzbuzz.py with pytest tests and make them pass
 | `--provider ID` | config default | Default provider for this session |
 | `--model NAME` | | Override the default provider's model |
 | `--level LEVEL` | config floor | Session sensitivity floor |
-| `--docker` | off | Run shell commands in a Docker sandbox |
+| `--sandbox MODE` | config, else `none` | `none` · `seatbelt` · `docker` |
+| `--network` | off | Allow network inside the sandbox |
+| `--mode MODE` | config, else `default` | `default` · `auto-edit` · `plan` · `yolo` |
+| `--resume ID` | | Continue a session (`last` for the newest); `--sessions` lists them |
 | `--memory-dir DIR` | `.harness/memory` | `''` disables memory |
 | `--no-subagents` | | Disable the `delegate` tool |
-| `--yolo` | | Skip all approval prompts |
+| `--yolo` | | Same as `--mode yolo` |
 
 In the REPL, `/tokens` shows the size of the next request (Claude only) and `/level` shows the conversation's sensitivity.
 

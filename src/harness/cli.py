@@ -72,7 +72,9 @@ def main() -> None:
     parser.add_argument("--model", help="Override the default provider's model.")
     parser.add_argument("--level", choices=[str(lv) for lv in Level],
                         help="Session sensitivity floor (overrides the config).")
-    parser.add_argument("--yolo", action="store_true", help="Skip approval prompts (careful).")
+    parser.add_argument("--mode", choices=["default", "auto-edit", "plan", "yolo"],
+                        help="Permission mode (default: [permissions] mode in the config, else default).")
+    parser.add_argument("--yolo", action="store_true", help="Same as --mode yolo.")
     parser.add_argument("--sandbox", choices=["none", "seatbelt", "docker"],
                         help="Where shell commands run (default: [sandbox] mode in the config, else none).")
     parser.add_argument("--network", action="store_true", help="Allow network access inside the sandbox.")
@@ -134,11 +136,15 @@ def main() -> None:
         workspace=str(root.resolve()), floor=str(floor),
         providers=[f"{p.id}:{p.model}" for p in cfg.router.providers])
 
+    policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
+    if args.mode or args.yolo:
+        policy.set_mode("yolo" if args.yolo else args.mode)
+
     agent = Agent(
         cfg.router,
         tools,
         config,
-        approver=(lambda *_: True) if args.yolo else PermissionPolicy().approver(ask_approval),
+        approver=policy.approver(ask_approval),
         detector=cfg.detector,
         trace=Trace(trace_path),
         on_delta=print_delta,
@@ -156,7 +162,8 @@ def main() -> None:
                                        if resumed else "") + f"   resume later with --resume {session.id}")
     if agent.system != config.system:
         print("loaded project instructions (AGENTS.md)")
-    print("commands: /tokens  /level  Ctrl-D to quit")
+    print(f"mode: {policy.mode}")
+    print("commands: /mode [default|auto-edit|plan|yolo]  /tokens  /level  Ctrl-D to quit")
     while True:
         try:
             task = input("\nyou> ").strip()
@@ -168,6 +175,15 @@ def main() -> None:
         if task == "/tokens":
             n = agent.count_context_tokens() if agent.transcript else 0
             print("not supported by this provider" if n is None else f"next request input: {n:,} tokens")
+            continue
+        if task.startswith("/mode"):
+            parts = task.split()
+            if len(parts) == 2:
+                try:
+                    policy.set_mode(parts[1])
+                except ValueError as exc:
+                    print(exc)
+            print(f"mode: {policy.mode}")
             continue
         if task == "/level":
             print(f"conversation level: {agent.level}")

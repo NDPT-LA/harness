@@ -67,14 +67,51 @@ DEFAULT_RULES: list[Rule] = [
 ]
 
 
+MODES = ("default", "auto-edit", "plan", "yolo")
+EDIT_TOOLS = {"edit_file", "write_file"}
+
+
+def rules_from_config(entries: list[dict[str, Any]]) -> list[Rule]:
+    """[[permissions.rules]] entries: tool (glob), pattern (glob, default "*"), decision."""
+    rules = []
+    for e in entries:
+        unknown = set(e) - {"tool", "pattern", "decision"}
+        if unknown:
+            raise ValueError(f"unknown permission rule key(s): {sorted(unknown)}")
+        rules.append(Rule(e.get("tool", "*"), e.get("pattern", "*"), Decision(e["decision"].lower())))
+    return rules
+
+
 @dataclass
 class PermissionPolicy:
-    rules: list[Rule] = field(default_factory=lambda: list(DEFAULT_RULES))
+    """Rules first (config rules before the defaults), then the mode adjusts:
 
-    def decide(self, tool: str, tool_input: dict[str, Any]) -> tuple[Decision, Rule | None]:
+        default    rules as written
+        auto-edit  file edits that would ASK are allowed; shell still asks
+        plan       read-only: every tool that needs approval is refused
+        yolo       everything that would ASK is allowed (DENY rules still hold)
+    """
+
+    rules: list[Rule] = field(default_factory=lambda: list(DEFAULT_RULES))
+    mode: str = "default"
+
+    def __post_init__(self) -> None:
+        self.set_mode(self.mode)
+
+    @classmethod
+    def from_config(cls, section: dict[str, Any]) -> "PermissionPolicy":
+        return cls(rules_from_config(section.get("rules", [])) + list(DEFAULT_RULES),
+                   mode=section.get("mode", "default"))
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError(f"unknown mode {mode!r}; choose from {', '.join(MODES)}")
+        self.mode = mode
+
+    def match(self, tool: str, tool_input: dict[str, Any]) -> tuple[Decision, Rule | None]:
         subject = subject_of(tool, tool_input)
         for rule in self.rules:
-            if rule.tool not in ("*", tool):
+            if not fnmatch.fnmatchcase(tool, rule.tool):
                 continue
             if not fnmatch.fnmatchcase(subject, rule.pattern):
                 continue
@@ -84,6 +121,16 @@ class PermissionPolicy:
             return rule.decision, rule
         return Decision.ASK, None
 
+    def decide(self, tool: str, tool_input: dict[str, Any]) -> tuple[Decision, Rule | None]:
+        decision, rule = self.match(tool, tool_input)
+        if decision is Decision.DENY:
+            return decision, rule  # hard denies hold in every mode
+        if self.mode == "plan":
+            return Decision.DENY, None
+        if decision is Decision.ASK and (self.mode == "yolo" or (self.mode == "auto-edit" and tool in EDIT_TOOLS)):
+            return Decision.ALLOW, rule
+        return decision, rule
+
     def approver(self, ask: Callable[[str, dict[str, Any]], bool]) -> Callable[[str, dict[str, Any]], bool | str]:
         """Adapt the policy to the Agent's approver hook; `ask` handles ASK."""
 
@@ -92,7 +139,11 @@ class PermissionPolicy:
             if decision is Decision.ALLOW:
                 return True
             if decision is Decision.DENY:
-                return f"Blocked by policy rule ({rule.tool}: {rule.pattern!r}). Do not retry this; choose another approach."
+                if rule is None and self.mode == "plan":
+                    return ("Plan mode: changes are not allowed. Investigate with read-only tools, then present "
+                            "your plan; the user will switch modes to let you carry it out.")
+                return (f"Blocked by policy rule ({rule.tool}: {rule.pattern!r}). Do not retry this; "
+                        "choose another approach.")
             return ask(tool, tool_input)
 
         return approve
