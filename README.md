@@ -56,6 +56,8 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 ### Agent loop and context
 
+- Ctrl-C stops the model and every running command (whole process groups), and leaves a valid transcript, so the conversation simply continues.
+- Background processes (`bg_start` / `bg_output` / `bg_send` / `bg_stop`) for dev servers, watchers and interactive programs. They run in a pseudo-terminal, inside the same sandbox and under the same permission rules as `run_shell`.
 - Handles every stop reason, runs parallel tool calls, and bounds the number of turns. Tool errors go back to the model as data instead of crashing the loop.
 - Streaming output, client-side input validation, and a retry when a streamed tool call cannot be parsed.
 - Server-side compaction for Claude and client-side compaction for every other provider. History stays append-only.
@@ -412,7 +414,7 @@ src/harness/
   sensitivity.py      levels and detector
   config.py           harness.toml loader and provider presets
   permissions.py      rules, modes, risk-based approval
-  tools/              base.py (Tool, ToolRegistry) · builtin.py (file, search, shell, sandboxes) · memory.py · todo.py
+  tools/              base.py (Tool, ToolRegistry) · builtin.py (file, search, shell, sandboxes) · background.py · memory.py · todo.py
   instructions.py     AGENTS.md loading
   sessions.py         session log and resume
   checkpoints.py      shadow-git snapshots and restore

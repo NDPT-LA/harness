@@ -116,7 +116,7 @@ class AgentConfig:
 @dataclass
 class RunResult:
     final_text: str
-    stop_reason: str  # end_turn | max_tokens | refusal | max_turns | blocked | stuck | blocked_by_hook
+    stop_reason: str  # end_turn | max_tokens | refusal | max_turns | blocked | stuck | blocked_by_hook | interrupted
     turns: int
     usage: Usage
     cost_usd: float | None  # None if any provider's price is unknown
@@ -376,8 +376,16 @@ class Agent:
         if len(parallel) > 1:
             # Each worker runs in a copy of this context, so its span nests under the agent's.
             contexts = {c.id: contextvars.copy_context() for c in parallel}
-            with ThreadPoolExecutor(max_workers=min(8, len(parallel))) as pool:
+            pool = ThreadPoolExecutor(max_workers=min(8, len(parallel)))
+            try:
                 list(pool.map(lambda c: contexts[c.id].run(execute, c), parallel))
+            except BaseException:  # Ctrl-C: stop the workers' commands instead of waiting for them
+                from harness.tools.builtin import kill_running
+
+                kill_running()
+                raise
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
         elif parallel:
             execute(parallel[0])
 
@@ -449,7 +457,10 @@ class Agent:
         """Run one user task to completion. Call again to continue the conversation."""
         with telemetry.span("invoke_agent harness", {"gen_ai.operation.name": "invoke_agent",
                                                      "gen_ai.agent.name": "harness"}) as sp:
-            r = self._run(task)
+            try:
+                r = self._run(task)
+            except KeyboardInterrupt:
+                r = self._interrupted()
             u = r.usage
             sp.set_attributes({"harness.stop_reason": r.stop_reason, "harness.turns": r.turns,
                                "harness.level": str(r.level), "harness.providers": ",".join(r.providers_used),
@@ -458,6 +469,21 @@ class Agent:
             if r.cost_usd is not None:
                 sp.set_attribute("harness.cost_usd", r.cost_usd)
             return r
+
+    def _interrupted(self) -> RunResult:
+        """Ctrl-C: stop running commands and leave a valid transcript - every
+        tool call gets a result - so the conversation can simply continue."""
+        from harness.tools.builtin import kill_running
+
+        kill_running()
+        last = self.transcript[-1] if self.transcript else None
+        if isinstance(last, AssistantMessage) and last.tool_calls:
+            self._append(ToolResultsMessage([ToolResult(c.id, "Interrupted by the user before this finished.", True)
+                                             for c in last.tool_calls], self.level))
+        self.pending_notes.append("the user interrupted your last task (Ctrl-C). Do not resume it unless asked; "
+                                  "check the state of files you were changing.")
+        self.trace.log("interrupted")
+        return RunResult("", "interrupted", 0, Usage(), None, self.level)
 
     def _run(self, task: str) -> RunResult:
         if self.pending_notes:

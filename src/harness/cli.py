@@ -31,6 +31,7 @@ from harness.subagents import ChangeStore, UsageSink, apply_changes_tool, delega
 from harness.tools.base import ToolRegistry
 from harness.tools.builtin import DockerShell, LocalShell, SeatbeltShell, Workspace, default_registry
 from harness.tools.memory import MemoryStore, memory_tool
+from harness.tools.background import BackgroundManager, register_background_tools
 from harness.tools.todo import TodoList, install as install_todo, todo_tool
 from harness.telemetry import setup as telemetry_setup
 from harness.trace import Trace
@@ -147,6 +148,8 @@ def main() -> None:
     shell = {"none": LocalShell(), "seatbelt": SeatbeltShell(network=network, proxy=proxy),
              "docker": DockerShell(network=network)}[sandbox]
     tools = default_registry(workspace, shell)
+    background = BackgroundManager(workspace, shell)
+    register_background_tools(tools, background)
     if args.memory_dir:
         tools.register(memory_tool(MemoryStore(args.memory_dir)))
     skills = discover_skills(root, cfg.raw.get("skills", {}).get("dirs"),
@@ -386,6 +389,9 @@ def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink, 
             print(f"\n{BOLD}[blocked by hook]{RESET} {result.final_text}")
         elif result.stop_reason == "blocked":
             print(f"\n{BOLD}[blocked]{RESET} {result.final_text}")
+        elif result.stop_reason == "interrupted":
+            print(f"\n{BOLD}[interrupted]{RESET} running commands were stopped; the conversation continues.")
+            continue
         elif result.stop_reason == "stuck":
             print(f"\n{BOLD}[stuck]{RESET} the agent kept repeating the same call with the same result.")
         elif result.stop_reason == "max_tokens":

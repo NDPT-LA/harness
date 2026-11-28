@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
+import signal
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -101,6 +104,53 @@ def scrubbed_env(environ: dict[str, str] | None = None) -> dict[str, str]:
 
     src = os.environ if environ is None else environ
     return {k: v for k, v in src.items() if k in _SAFE_ENV or not _SECRET_ENV.search(k)}
+
+
+# Commands run in their own process group, so stopping one (timeout, Ctrl-C)
+# stops everything it started - `npm test` spawns node, a sandbox wraps sh.
+_LIVE: set[subprocess.Popen] = set()
+_LIVE_LOCK = threading.Lock()
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(2)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def kill_running() -> int:
+    """Stop every foreground command still running (e.g. after Ctrl-C)."""
+    with _LIVE_LOCK:
+        procs = list(_LIVE)
+    for p in procs:
+        _kill_group(p)
+    return len(procs)
+
+
+def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout: int) -> tuple[int | None, str, str]:
+    """Run to completion; (None, partial out, err) on timeout. Ctrl-C stops the whole group and re-raises."""
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True)
+    with _LIVE_LOCK:
+        _LIVE.add(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out, err
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        out, err = proc.communicate()
+        return None, out or "", err or ""
+    except BaseException:  # KeyboardInterrupt: never leave the command running
+        _kill_group(proc)
+        raise
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(proc)
 
 
 class ShellRunner(Protocol):
@@ -367,18 +417,12 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
         return "\n".join(matches) or "(no files)"
 
     def run_shell(args: RunShellInput) -> str:
-        try:
-            proc = subprocess.run(
-                shell.argv(args.command, workspace.root),
-                cwd=workspace.root,
-                env={**scrubbed_env(), **getattr(shell, "extra_env", {})},
-                capture_output=True,
-                text=True,
-                timeout=args.timeout_s,
-            )
-        except subprocess.TimeoutExpired:
-            raise ToolError(f"Command timed out after {args.timeout_s}s")
-        out = f"exit_code={proc.returncode}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}"
+        code, stdout, stderr = run_process(shell.argv(args.command, workspace.root), workspace.root,
+                                           {**scrubbed_env(), **getattr(shell, "extra_env", {})}, args.timeout_s)
+        if code is None:
+            raise ToolError(f"Command timed out after {args.timeout_s}s (its processes were stopped). For servers "
+                            "or watchers use bg_start.\n--- output so far ---\n" + _truncate(stdout + stderr, 4000))
+        out = f"exit_code={code}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
         return _truncate(out, workspace.max_output)
 
     registry = ToolRegistry()

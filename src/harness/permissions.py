@@ -38,8 +38,12 @@ class Rule:
 _SHELL_META = re.compile(r"[;&|`<>]|\$\(|\n")
 
 
+# Tools judged exactly like run_shell (same rules, same compound-command check).
+SHELL_ALIASES = {"bg_start": "run_shell"}
+
+
 def subject_of(tool: str, tool_input: dict[str, Any]) -> str:
-    if tool == "run_shell":
+    if SHELL_ALIASES.get(tool, tool) == "run_shell":
         return str(tool_input.get("command", "")).strip()
     if "path" in tool_input:
         return str(tool_input["path"])
@@ -78,6 +82,7 @@ DEFAULT_TAINTED_RULES: list[Rule] = [
         "*curl*", "*wget*", "*ssh *", "*scp *", "*rsync *", "*nc *", "*ncat *", "*telnet *",
         "*git push*", "*git remote*", "*rm *", "*rmdir *", "*shred *", "*truncate *", "*mv * /*",
         "*pip install*", "*npm install*", "*npx *", "*brew install*", "*chmod *", "*crontab*")),
+    Rule("bg_send", "*", Decision.ASK),
     Rule("mcp__*", "*", Decision.ASK),
 ]
 
@@ -140,6 +145,7 @@ class PermissionPolicy:
 
     def match(self, tool: str, tool_input: dict[str, Any]) -> tuple[Decision, Rule | None]:
         subject = subject_of(tool, tool_input)
+        tool = SHELL_ALIASES.get(tool, tool)
         for rule in self.rules:
             if not fnmatch.fnmatchcase(tool, rule.tool):
                 continue
@@ -160,13 +166,14 @@ class PermissionPolicy:
             return Decision.DENY, None
         if tainted:
             subject = subject_of(tool, tool_input)
+            tool = SHELL_ALIASES.get(tool, tool)
             for t in self.tainted_rules:
                 if _matches(t, tool, subject) and t.decision is not Decision.ALLOW:
                     return t.decision, t  # no mode or risk rating turns this into ALLOW
         if decision is Decision.ASK and (self.mode == "yolo" or (self.mode == "auto-edit" and tool in EDIT_TOOLS)):
             return Decision.ALLOW, rule
         if decision is Decision.ASK and self._low_enough(risk):
-            if not (tool == "run_shell" and _SHELL_META.search(subject_of(tool, tool_input))):
+            if not (SHELL_ALIASES.get(tool, tool) == "run_shell" and _SHELL_META.search(subject_of(tool, tool_input))):
                 return Decision.ALLOW, rule
         return decision, rule
 
