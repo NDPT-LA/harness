@@ -103,6 +103,9 @@ def main() -> None:
     parser.add_argument("--network", action="store_true", help="Allow network access inside the sandbox.")
     parser.add_argument("--docker", action="store_true", help="Same as --sandbox docker.")
     parser.add_argument("--no-subagents", action="store_true", help="Disable the delegate tool.")
+    parser.add_argument("--tui", action="store_true",
+                        help="Terminal UI: queue messages while it works, Esc interrupts, diffs in approvals "
+                             "(needs the 'tui' extra).")
     parser.add_argument("--memory-dir", default=".harness/memory",
                         help="Persistent memory directory ('' to disable).")
     args = parser.parse_args()
@@ -231,13 +234,24 @@ def main() -> None:
         tools.register(todo_tool(todo))
         install_todo(hooks, todo, int(cfg.raw.get("todo", {}).get("remind_every", 6)))
 
+    broker = None
+    if args.tui:
+        try:
+            import prompt_toolkit  # noqa: F401
+            import rich  # noqa: F401
+
+            from harness.tui import ApprovalBroker
+        except ImportError:
+            raise SystemExit("--tui needs the 'tui' extra: uv sync --extra tui") from None
+        broker = ApprovalBroker()
+    ask = broker.ask if broker else ask_approval
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     if args.mode or args.yolo:
         policy.set_mode("yolo" if args.yolo else args.mode)
     if not args.no_subagents:
         changes = ChangeStore()
         tools.register(delegate_edit_tool(cfg.router, root, lambda r: default_registry(Workspace(r), shell), changes,
-                                          approver=policy.approver(ask_approval), config=config, sink=sink,
+                                          approver=policy.approver(ask), config=config, sink=sink,
                                           trace_dir=str(trace_path.with_suffix("")), detector=cfg.detector))
         tools.register(apply_changes_tool(root, changes))
 
@@ -245,7 +259,7 @@ def main() -> None:
         cfg.router,
         tools,
         config,
-        approver=policy.approver(ask_approval),
+        approver=policy.approver(ask),
         detector=cfg.detector,
         trace=Trace(trace_path),
         on_delta=print_delta,
@@ -285,7 +299,7 @@ def main() -> None:
         return Agent(cfg.router, default_registry(Workspace(ws), shell),
                      AgentConfig(floor=max(floor, agent.level, agent.residual),
                                  risk_assessment=config.risk_assessment),
-                     approver=policy.approver(ask_approval), detector=cfg.detector,
+                     approver=policy.approver(ask), detector=cfg.detector,
                      trace=Trace(trace_path.with_name(f"{trace_path.stem}-best{i}.jsonl")),
                      on_delta=print_delta, on_tool=print_tool, on_route=print_route,
                      instructions=load_instructions(ws), hooks=h)
@@ -319,12 +333,71 @@ def main() -> None:
             print("\nno attempt finished; the workspace is unchanged")
 
     try:
-        repl(agent, policy, checkpointer, sink, best)
+        if broker:
+            from harness.tui import run_tui
+
+            run_tui(agent, broker, root.resolve(), lambda t: handle_command(t, agent, policy, checkpointer, best), sink)
+        else:
+            repl(agent, policy, checkpointer, sink, best)
     finally:
         if mcp:
             mcp.close()
         if diagnostics:
             diagnostics.close()
+
+
+def handle_command(task: str, agent: Agent, policy: PermissionPolicy, checkpointer, best=None) -> bool:
+    """Slash commands shared by the REPL and the TUI. True if `task` was one."""
+    if task == "/tokens":
+        n = agent.count_context_tokens() if agent.transcript else 0
+        print("not supported by this provider" if n is None else f"next request input: {n:,} tokens")
+        return True
+    if task.startswith("/mode"):
+        parts = task.split()
+        if len(parts) == 2:
+            try:
+                policy.set_mode(parts[1])
+            except ValueError as exc:
+                print(exc)
+        print(f"mode: {policy.mode}")
+        return True
+    if task == "/checkpoints":
+        cps = checkpointer.list() if checkpointer else []
+        for cp in cps:
+            print(f"  #{cp.index:<3} {time.strftime('%H:%M:%S', time.localtime(cp.when))}  {cp.label}")
+        print("" if cps else "no checkpoints yet")
+        return True
+    if task.startswith("/restore"):
+        parts = task.split()
+        if not checkpointer or len(parts) != 2 or not parts[1].isdigit():
+            print("usage: /restore N   (see /checkpoints)")
+            return True
+        if input(f"Restore workspace files to checkpoint #{parts[1]}? Current state is saved first. [y/N] "
+                 ).strip().lower() not in {"y", "yes"}:
+            return True
+        try:
+            cp = checkpointer.restore(int(parts[1]))
+        except ValueError as exc:
+            print(exc)
+            return True
+        print(f"restored to: {cp.label}  (undo with /restore 2)")
+        agent.pending_notes.append(f"the user restored the workspace files to the checkpoint "
+                                   f"'{cp.label}'. Files may differ from what you last saw; re-read them.")
+        return True
+    if task.startswith("/best"):
+        parts = task.split(maxsplit=2)
+        if len(parts) < 3 or not parts[1].isdigit() or not best:
+            print("usage: /best N <task>   (N separate attempts, keep the first that passes [verify])")
+            return True
+        try:
+            best(int(parts[1]), parts[2])
+        except KeyboardInterrupt:
+            print("\n[interrupted]")
+        return True
+    if task == "/level":
+        print(f"conversation level: {agent.level}")
+        return True
+    return False
 
 
 def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink, best=None) -> None:
@@ -336,54 +409,7 @@ def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink, 
             return
         if not task:
             continue
-        if task == "/tokens":
-            n = agent.count_context_tokens() if agent.transcript else 0
-            print("not supported by this provider" if n is None else f"next request input: {n:,} tokens")
-            continue
-        if task.startswith("/mode"):
-            parts = task.split()
-            if len(parts) == 2:
-                try:
-                    policy.set_mode(parts[1])
-                except ValueError as exc:
-                    print(exc)
-            print(f"mode: {policy.mode}")
-            continue
-        if task == "/checkpoints":
-            cps = checkpointer.list() if checkpointer else []
-            for cp in cps:
-                print(f"  #{cp.index:<3} {time.strftime('%H:%M:%S', time.localtime(cp.when))}  {cp.label}")
-            print("" if cps else "no checkpoints yet")
-            continue
-        if task.startswith("/restore"):
-            parts = task.split()
-            if not checkpointer or len(parts) != 2 or not parts[1].isdigit():
-                print("usage: /restore N   (see /checkpoints)")
-                continue
-            if input(f"Restore workspace files to checkpoint #{parts[1]}? Current state is saved first. [y/N] "
-                     ).strip().lower() not in {"y", "yes"}:
-                continue
-            try:
-                cp = checkpointer.restore(int(parts[1]))
-            except ValueError as exc:
-                print(exc)
-                continue
-            print(f"restored to: {cp.label}  (undo with /restore 2)")
-            agent.pending_notes.append(f"the user restored the workspace files to the checkpoint "
-                                       f"'{cp.label}'. Files may differ from what you last saw; re-read them.")
-            continue
-        if task.startswith("/best"):
-            parts = task.split(maxsplit=2)
-            if len(parts) < 3 or not parts[1].isdigit() or not best:
-                print("usage: /best N <task>   (N separate attempts, keep the first that passes [verify])")
-                continue
-            try:
-                best(int(parts[1]), parts[2])
-            except KeyboardInterrupt:
-                print("\n[interrupted]")
-            continue
-        if task == "/level":
-            print(f"conversation level: {agent.level}")
+        if handle_command(task, agent, policy, checkpointer, best):
             continue
         _reset_stream()
         sub_tokens, sub_cost = sink.usage.total, sink.cost_usd

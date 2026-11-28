@@ -29,6 +29,10 @@ dependencies = [
 [project.optional-dependencies]
 # OpenTelemetry export ([telemetry] otlp_endpoint); spans are no-ops without it.
 otel = ["opentelemetry-sdk>=1.30", "opentelemetry-exporter-otlp-proto-http>=1.30"]
+tui = [
+    "prompt-toolkit>=3.0",
+    "rich>=13",
+]
 
 [project.urls]
 Homepage = "https://github.com/NDPT-LA/harness"

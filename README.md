@@ -98,6 +98,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 - OpenTelemetry spans (`[telemetry]`, extra `otel`) for tasks, model requests and tool calls, using the GenAI semantic conventions. They carry metadata only (model, tokens, tool names, sensitivity level) and never content.
 - Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
+- Terminal UI (`harness --tui`, extra `tui`). Messages typed while the agent works are queued, Esc interrupts, approvals show a coloured diff (or the command) and offer *always allow this tool*, and a status bar shows the provider, sensitivity level, queue and tokens.
 - Editor integration over the Agent Client Protocol (`harness-acp`, ACP v1). Zed and other ACP clients show the chat, diffs and Allow/Reject buttons, while routing, the sandbox and the policy stay in the harness. Permission requests carry a real diff, plans come from `todo_write`, and cancelling stops the running commands.
 - Server mode (`harness-serve`). The harness runs as an MCP server over stdio (`run_task`, `reset`), so an IDE or another agent can call it, or as an HTTP JSON service on localhost with a bearer token. Calls that would need approval are refused, and every other safeguard still applies.
 - Turn replay (`harness-eval replay <session> --turn N --provider P`). It re-asks one turn of a saved session with another model or system prompt, or with `--dry` shows the exact (masked) request. Nothing is executed, and the session's sensitivity level still limits which providers can be used.
@@ -136,7 +137,9 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/NDPT-LA/harness.git
 cd harness
-uv sync
+uv sync                      # core
+uv sync --extra tui          # + terminal UI (prompt_toolkit, rich)
+uv sync --all-extras         # + terminal UI and OpenTelemetry export
 ```
 
 Put API keys in `.env` (see [`.env.example`](.env.example)); the CLI loads it at startup. For local models, install [Ollama](https://ollama.com) and pull a model with tool support, for example `ollama pull qwen3:4b`.
@@ -457,6 +460,7 @@ src/harness/
   pricing.py · trace.py · dotenv.py
   serve.py            MCP (stdio) and HTTP service mode
   acp.py              Agent Client Protocol server (editors)
+  tui.py              terminal UI (prompt_toolkit + rich)
   cli.py · eval_cli.py
 evals/tasks/          evaluation suite
 tests/                offline tests (scripted fake clients) and opt-in live tests
