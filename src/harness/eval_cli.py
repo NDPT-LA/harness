@@ -101,6 +101,30 @@ def _replay(args) -> None:
     print(f"\n[{turn.stop} | in={turn.usage.input_tokens} out={turn.usage.output_tokens}]")
 
 
+def _optimize(args, cfg, tasks, make_agent_for, system, out_dir, meta, report, shell) -> None:
+    from harness.optimize import optimize
+
+    proposer = cfg.router.get(args.proposer)
+    holdout = load_tasks(args.tasks, holdout=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def run(tasks_, system_, label):
+        d = out_dir / re.sub(r"[^A-Za-z0-9]+", "-", label).strip("-")
+        print(f"\n== {label}")
+        res = run_suite(tasks_, make_agent_for(system_), d, args.trials, {**meta, "label": label}, report,
+                        attempts=args.attempts, attempt_check=args.verify, shell=shell)
+        return res, d / "traces"
+
+    outcome = optimize(system, lambda s, label: run(tasks, s, label), proposer, {t.name: t.prompt for t in tasks},
+                       rounds=args.rounds, k=args.candidates,
+                       evaluate_holdout=(lambda s, label: run(holdout, s, label)[0]) if holdout else None,
+                       out_dir=out_dir)
+    print(f"\ntuning: baseline {outcome.baseline_score} -> best {outcome.best_score}")
+    if outcome.holdout:
+        print(f"held-out: baseline {outcome.holdout[0]} -> best {outcome.holdout[1]}")
+    print(f"best prompt: {out_dir / 'best.txt'}  (use it with --system, or not: judge by the held-out score)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run and compare harness evals.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -108,7 +132,7 @@ def main() -> None:
     ls = sub.add_parser("list", help="List tasks.")
     ls.add_argument("--tasks", default="evals/tasks")
 
-    run = sub.add_parser("run", help="Run tasks against a provider.")
+    run = argparse.ArgumentParser(add_help=False)  # options shared by run and optimize
     run.add_argument("--tasks", default="evals/tasks", help="Directory of task folders.")
     run.add_argument("--task", action="append", help="Only this task (repeatable).")
     run.add_argument("--tag", action="append", help="Only tasks with this tag (repeatable).")
@@ -135,6 +159,12 @@ def main() -> None:
     run.add_argument("--attempts", type=int, default=1,
                      help="Best-of-N: up to N attempts per trial, keeping the first that passes --verify.")
     run.add_argument("--out", default="evals/results")
+    sub.add_parser("run", parents=[run], help="Run tasks against a provider.")
+    opt = sub.add_parser("optimize", parents=[run],
+                         help="Improve the system prompt: a proposer model revises it from failures, evals decide.")
+    opt.add_argument("--proposer", required=True, help="Provider id that writes candidate prompts.")
+    opt.add_argument("--rounds", type=int, default=2)
+    opt.add_argument("--candidates", type=int, default=2, help="Candidate prompts per round.")
 
     cmp = sub.add_parser("compare", help="Compare two runs.")
     cmp.add_argument("a")
@@ -178,7 +208,10 @@ def main() -> None:
         cfg.router.get(args.provider)
         cfg.router.default = args.provider
     provider = cfg.router.default_provider
-    tasks = load_tasks(args.tasks, args.task, args.tag, holdout=None if args.all else args.holdout)
+    if args.cmd == "optimize":
+        tasks = load_tasks(args.tasks, args.task, args.tag, holdout=False)
+    else:
+        tasks = load_tasks(args.tasks, args.task, args.tag, holdout=None if args.all else args.holdout)
     if not tasks:
         raise SystemExit("no tasks selected")
 
@@ -193,44 +226,46 @@ def main() -> None:
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     policy.set_mode("yolo")  # nobody is there to approve; deny rules still hold
 
-    def make_agent(ws: Path, task: EvalTask, trace_path: Path) -> Agent:
-        tools = default_registry(Workspace(ws, max_output=500_000) if args.offload else Workspace(ws), shell)
-        config = AgentConfig(system=system, floor=cfg.floor, offload_chars=args.offload)
-        if args.subagents:
-            def read_only() -> ToolRegistry:
-                full, reg = default_registry(Workspace(ws)), ToolRegistry()
-                for n in ("list_dir", "read_file", "grep", "glob"):
-                    reg.register(full.tools[n])
-                return reg
-            tools.register(delegate_tool(cfg.router, read_only, config, detector=cfg.detector))
-        trace = Trace(trace_path)
-        hooks = HookManager(cwd=ws)
-        if args.verify:
-            hooks.register("Stop", check_gate(args.verify, ws, shell,
-                                              on_run=lambda code, out: trace.log("verify", exit_code=code,
-                                                                                 output=out[-2000:])),
-                           name="verify")
-        if args.todo:
-            todo = TodoList()
-            tools.register(todo_tool(todo))
-            install_todo(hooks, todo)
-        review = None
-        if args.review:
-            review = ReviewGate(cfg.router, ws, cfg.detector, str(trace_path.with_suffix("")) + "-review.jsonl",
-                                on_verdict=lambda ok, v: trace.log("review", approved=ok, verdict=v[:2000]))
-            review.install(hooks)
-        if args.semantic:
-            tools.register(semantic_tool({"enabled": True, "model": args.semantic}, Workspace(ws)))
-        extra = []
-        if args.repo_map:
-            tools.register(repo_map_tool(Workspace(ws)))
-            extra = repomap_instruction(Workspace(ws), lambda rel: int(cfg.detector.classify("", rel)[0]))
-        agent = Agent(cfg.router, tools, config, approver=policy.approver(_no_human),
-                      detector=cfg.detector, trace=trace, hooks=hooks,
-                      instructions=load_instructions(ws, global_dir=None) + extra)
-        if review:
-            review.lead = agent
-        return agent
+    def make_agent_for(system: str):
+        def make_agent(ws: Path, task: EvalTask, trace_path: Path) -> Agent:
+            tools = default_registry(Workspace(ws, max_output=500_000) if args.offload else Workspace(ws), shell)
+            config = AgentConfig(system=system, floor=cfg.floor, offload_chars=args.offload)
+            if args.subagents:
+                def read_only() -> ToolRegistry:
+                    full, reg = default_registry(Workspace(ws)), ToolRegistry()
+                    for n in ("list_dir", "read_file", "grep", "glob"):
+                        reg.register(full.tools[n])
+                    return reg
+                tools.register(delegate_tool(cfg.router, read_only, config, detector=cfg.detector))
+            trace = Trace(trace_path)
+            hooks = HookManager(cwd=ws)
+            if args.verify:
+                hooks.register("Stop", check_gate(args.verify, ws, shell,
+                                                  on_run=lambda code, out: trace.log("verify", exit_code=code,
+                                                                                     output=out[-2000:])),
+                               name="verify")
+            if args.todo:
+                todo = TodoList()
+                tools.register(todo_tool(todo))
+                install_todo(hooks, todo)
+            review = None
+            if args.review:
+                review = ReviewGate(cfg.router, ws, cfg.detector, str(trace_path.with_suffix("")) + "-review.jsonl",
+                                    on_verdict=lambda ok, v: trace.log("review", approved=ok, verdict=v[:2000]))
+                review.install(hooks)
+            if args.semantic:
+                tools.register(semantic_tool({"enabled": True, "model": args.semantic}, Workspace(ws)))
+            extra = []
+            if args.repo_map:
+                tools.register(repo_map_tool(Workspace(ws)))
+                extra = repomap_instruction(Workspace(ws), lambda rel: int(cfg.detector.classify("", rel)[0]))
+            agent = Agent(cfg.router, tools, config, approver=policy.approver(_no_human),
+                          detector=cfg.detector, trace=trace, hooks=hooks,
+                          instructions=load_instructions(ws, global_dir=None) + extra)
+            if review:
+                review.lead = agent
+            return agent
+        return make_agent
 
     _keep_awake()
     print(f"{len(tasks)} task(s) x {args.trials} trial(s) on {provider.id}:{provider.model} -> {out_dir}")
@@ -242,7 +277,10 @@ def main() -> None:
 
     if args.attempts > 1 and not args.verify:
         raise SystemExit("--attempts needs --verify (the check that picks the attempt to keep)")
-    results = run_suite(tasks, make_agent, out_dir, args.trials, meta, report,
+    if args.cmd == "optimize":
+        _optimize(args, cfg, tasks, make_agent_for, system, out_dir, meta, report, shell)
+        return
+    results = run_suite(tasks, make_agent_for(system), out_dir, args.trials, meta, report,
                         attempts=args.attempts, attempt_check=args.verify, shell=shell)
     print()
     print(summarize(results, meta))

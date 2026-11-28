@@ -344,6 +344,8 @@ uv run harness-eval compare evals/results/<run-a> evals/results/<run-b>
 
 - **Isolation.** Each trial starts from a fresh copy of the workspace and runs non-interactively, sandboxed when possible.
 - **Output.** Results include pass rate, pass@k, pass^k, turns, tool errors, tokens, cost, time and full per-trial traces.
+- **Prompt optimisation.** `harness-eval optimize --provider local --proposer gemini` shows a stronger model the failures (only those it is cleared to see) and asks it for revised system prompts. Each candidate is run on the tuning tasks, a candidate is kept only if it beats the current prompt, and the final comparison uses the held-out tasks.
+- **Held-out tasks.** `holdout = true` in `task.toml` keeps a task out of tuning runs. Use `--holdout` or `--all` to run those tasks.
 - **Task validation.** Every task ships a reference solution, and the test suite verifies that each task fails on the untouched workspace and passes with that solution.
 
 ---
@@ -406,6 +408,7 @@ src/harness/
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool
   evals.py            evaluation runner, grading, comparison
+  optimize.py         eval-driven system-prompt optimisation
   pricing.py · trace.py · dotenv.py
   serve.py            MCP (stdio) and HTTP service mode
   cli.py · eval_cli.py
