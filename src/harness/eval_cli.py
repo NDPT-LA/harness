@@ -46,6 +46,12 @@ def _keep_awake() -> None:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _no_human(*_a, **_k) -> str:
+    # yolo turns every ordinary ASK into ALLOW, so only what yolo never allows
+    # reaches this: actions after untrusted content (taint rules).
+    return "Not approved: no human is available in an eval run to approve this action."
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run and compare harness evals.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -150,7 +156,7 @@ def main() -> None:
         if args.repo_map:
             tools.register(repo_map_tool(Workspace(ws)))
             extra = repomap_instruction(Workspace(ws), lambda rel: int(cfg.detector.classify("", rel)[0]))
-        agent = Agent(cfg.router, tools, config, approver=policy.approver(lambda *a, **k: True),
+        agent = Agent(cfg.router, tools, config, approver=policy.approver(_no_human),
                       detector=cfg.detector, trace=trace, hooks=hooks,
                       instructions=load_instructions(ws, global_dir=None) + extra)
         if review:

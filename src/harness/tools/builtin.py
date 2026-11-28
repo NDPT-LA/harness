@@ -376,10 +376,10 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
     registry.register(Tool(
         "edit_file", "Replace an exact string in an existing file. Prefer this over write_file for changes "
         "to existing files: read the file first and copy old_string exactly.", EditFileInput, edit_file,
-        requires_approval=True))
+        requires_approval=True, trusted_output=True))
     registry.register(Tool(
         "write_file", "Create a new file or completely overwrite one. For small changes to an existing file "
-        "use edit_file.", WriteFileInput, write_file, requires_approval=True))
+        "use edit_file.", WriteFileInput, write_file, requires_approval=True, trusted_output=True))
     registry.register(Tool(
         "run_shell", "Run a shell command in the workspace and return exit code, stdout and stderr.",
         RunShellInput, run_shell, requires_approval=True))

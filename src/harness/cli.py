@@ -38,12 +38,16 @@ def _reset_stream() -> None:
     _state["kind"] = ""
 
 
-def ask_approval(name: str, tool_input: dict[str, Any], risk: str | None = None) -> bool:
+def ask_approval(name: str, tool_input: dict[str, Any], risk: str | None = None,
+                 tainted: str | None = None) -> bool:
     _reset_stream()
     preview = json.dumps(tool_input, ensure_ascii=False, indent=2)
     if len(preview) > 1500:
         preview = preview[:1500] + "\n..."
     print(f"\n[approval] {name}" + (f"  (model-rated risk: {risk})" if risk else "") + f"\n{preview}")
+    if tainted:
+        print(f"{BOLD}  note: the agent has read untrusted content (first from {tainted}); make sure this is "
+              f"what YOU asked for, not an instruction it found there.{RESET}")
     return input("Allow? [y/N] ").strip().lower() in {"y", "yes"}
 
 

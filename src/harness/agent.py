@@ -148,6 +148,18 @@ class Agent:
             tools.tools["read_output"] = read_output_tool(self.outputs)  # bound to this agent's store
         self.config = config or AgentConfig()
         self.approver = approver
+        import inspect
+
+        try:
+            params = inspect.signature(approver).parameters
+            self._approver_takes_taint = "tainted" in params or any(
+                p.kind is p.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            self._approver_takes_taint = False
+        # Taint: the first untrusted content the conversation took in (a file,
+        # a command's output, an MCP result). Never cleared within a session:
+        # injected instructions may act many turns later.
+        self.tainted_by: str | None = None
         self.detector = detector or Detector()
         self.trace = trace or Trace(None)
         self.on_delta = on_delta
@@ -209,6 +221,8 @@ class Agent:
         if data.level > self.level:
             self.level, self._level_reason = data.level, f"resumed session: {data.level_reason}"
         self.residual = max(self.residual, data.residual)
+        if any(isinstance(m, ToolResultsMessage) for m in self.transcript):
+            self.tainted_by = self.tainted_by or "resumed session"
 
     # -- compaction ----------------------------------------------------------
     def _maybe_compact(self, provider: Provider) -> Usage | None:
@@ -318,8 +332,12 @@ class Agent:
                 continue
             tool = self.tools.get(call.name)
             if tool and tool.requires_approval:
-                verdict = (self.approver(call.name, args, risk=risk or "unknown")
-                           if self.config.risk_assessment else self.approver(call.name, args))
+                kw: dict[str, Any] = {}
+                if self.config.risk_assessment:
+                    kw["risk"] = risk or "unknown"
+                if self._approver_takes_taint:
+                    kw["tainted"] = self.tainted_by
+                verdict = self.approver(call.name, args, **kw)
             else:
                 verdict = True
             if verdict is True:
@@ -372,6 +390,11 @@ class Agent:
             self.trace.log("tool_result", name=call.name, is_error=is_error, level=str(level), content=text)
             if self.on_tool:
                 self.on_tool(call.name, args, text, is_error)
+            if call.id in approved_ids and not self.tainted_by:
+                t = self.tools.get(call.name)
+                if not (t and t.trusted_output):
+                    self.tainted_by = f"{call.name}({path or ''})"
+                    self.trace.log("tainted", source=self.tainted_by)
             if self.outputs is not None and call.name != "read_output":
                 text = self.outputs.offload(text, level)
             text += self._stuck_note(call, text)

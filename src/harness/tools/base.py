@@ -59,6 +59,10 @@ class Tool:
     # For tools defined by a raw JSON Schema (e.g. from MCP servers) instead
     # of a pydantic model: input is validated against it and passed as a dict.
     json_schema: dict[str, Any] | None = None
+    # Taint tracking: True if the result is the harness's own text (e.g.
+    # "Edited a.py"), not content from files, commands or servers. Untrusted
+    # results taint the conversation (harness.permissions, tainted rules).
+    trusted_output: bool = False
 
     def definition(self) -> dict[str, Any]:
         """Generic JSON-Schema definition (works with every provider).

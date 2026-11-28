@@ -80,6 +80,14 @@ tool = "write_file"
 pattern = "migrations/*"
 decision = "ask"
 
+# After the agent has read untrusted content (files, command output, MCP
+# results), these apply on top of the built-in taint rules (network, rm,
+# installs, MCP tools -> ask, even in yolo). "deny" is stricter.
+# [[permissions.tainted]]
+# tool = "run_shell"
+# pattern = "*docker *"
+# decision = "ask"
+
 [checkpoints]
 enabled = true                # snapshot files before edits/commands; /checkpoints, /restore N
 

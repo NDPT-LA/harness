@@ -72,6 +72,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 - Permission rules (allow / ask / deny) in TOML, and four modes: `default`, `auto-edit`, `plan`, `yolo`.
 - Chained shell commands are never auto-approved, and deny rules hold in every mode.
+- Taint tracking. Once the conversation has read untrusted content (files, command output, MCP results), actions that injected instructions usually aim for (network, deletion, installs, MCP tools) require a human, even in `yolo` mode. The decision is made by the harness, not the model.
 - Optional risk self-assessment (`security_risk`) that the model cannot lower on retry.
 - Sandboxes: macOS Seatbelt or Docker. Both allow no network by default, restrict writes to the workspace and keep `.git` read-only; Seatbelt also blocks reads of credential directories.
 - Workspace checkpoints in a shadow git repository, with undoable `/restore`.

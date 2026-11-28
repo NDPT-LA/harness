@@ -73,7 +73,7 @@ def todo_tool(todo: TodoList) -> Tool:
         left = len(todo.open)
         return todo.render() + (f"\n\n{left} step(s) open." if left else "\n\nAll steps done.")
 
-    return Tool("todo_write", DESCRIPTION, TodoInput, run, parallel_safe=False)
+    return Tool("todo_write", DESCRIPTION, TodoInput, run, trusted_output=True)
 
 
 def install(hooks: HookManager, todo: TodoList, remind_every: int = 6) -> None:
