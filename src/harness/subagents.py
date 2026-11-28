@@ -15,9 +15,12 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, Field
 
-from harness.agent import Agent, AgentConfig, Usage
-from harness.tools.base import Tool, ToolRegistry
+from harness.agent import Agent, AgentConfig
+from harness.router import Router
+from harness.sensitivity import Detector, Level
+from harness.tools.base import Tool, ToolContext, ToolOutcome, ToolRegistry
 from harness.trace import Trace
+from harness.transcript import Usage
 
 SUBAGENT_SYSTEM = (
     "You are a sub-agent working for a lead agent. Complete the task you are given using "
@@ -33,33 +36,39 @@ class DelegateInput(BaseModel):
 
 
 class UsageSink:
-    """Thread-safe accumulator for sub-agent token usage."""
+    """Thread-safe accumulator for sub-agent token usage and cost."""
 
     def __init__(self) -> None:
         self.usage = Usage()
+        self.cost_usd = 0.0
+        self.cost_known = True
         self.runs = 0
         self._lock = threading.Lock()
 
-    def add(self, u: Usage) -> None:
+    def add(self, u: Usage, cost: float | None) -> None:
         with self._lock:
             self.runs += 1
-            for f in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-                setattr(self.usage, f, getattr(self.usage, f) + getattr(u, f))
+            self.usage.add(u)
+            if cost is None:
+                self.cost_known = False
+            else:
+                self.cost_usd += cost
 
 
 def delegate_tool(
-    client: Any,
+    router: Router | Any,
     make_tools: Callable[[], ToolRegistry],
     config: AgentConfig | None = None,
     sink: UsageSink | None = None,
     trace_dir: str | None = None,
+    detector: Detector | None = None,
 ) -> Tool:
+    """`router` is shared with the lead (a Provider also works)."""
     base = config or AgentConfig()
-    sub_config = replace(base, system=SUBAGENT_SYSTEM, max_turns=min(base.max_turns, 20))
     counter = {"n": 0}
     lock = threading.Lock()
 
-    def run(args: DelegateInput) -> str:
+    def run(args: DelegateInput, ctx: ToolContext) -> ToolOutcome:
         with lock:
             counter["n"] += 1
             n = counter["n"]
@@ -67,12 +76,20 @@ def delegate_tool(
         if "delegate" in tools.tools:
             raise ValueError("sub-agent tool set must not include delegate")
         trace = Trace(f"{trace_dir}/subagent-{n}.jsonl" if trace_dir else None)
-        agent = Agent(client, tools, sub_config, trace=trace)
+        # The task is written from the lead's context, so the sub-agent starts
+        # at the lead's current sensitivity - it may not go to a less-cleared
+        # provider than the lead is using.
+        sub_config = replace(base, system=SUBAGENT_SYSTEM, max_turns=min(base.max_turns, 20),
+                             floor=max(base.floor, Level(ctx.level)))
+        agent = Agent(router, tools, sub_config, trace=trace, detector=detector)
         result = agent.run(args.task)
         if sink:
-            sink.add(result.usage)
+            sink.add(result.usage, result.cost_usd)
         status = "" if result.stop_reason == "end_turn" else f"[sub-agent stopped: {result.stop_reason}]\n"
-        return status + (result.final_text or "(no report)")
+        # The report may paraphrase anything the sub-agent read, so it carries
+        # the sub-agent's final level back to the lead.
+        return ToolOutcome(status + (result.final_text or "(no report)"),
+                           is_error=result.stop_reason == "blocked", level=int(result.level))
 
     return Tool(
         name="delegate",
@@ -86,4 +103,5 @@ def delegate_tool(
         input_model=DelegateInput,
         fn=run,
         parallel_safe=True,
+        wants_context=True,
     )

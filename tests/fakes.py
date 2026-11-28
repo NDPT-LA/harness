@@ -57,3 +57,11 @@ class FakeClient:
 
     def stream(self, **kwargs):
         return _FakeStream(self._next(kwargs))
+
+
+def claude(client, clearance=None, **cfg):
+    """An AnthropicProvider over a fake client (cleared for everything by default)."""
+    from harness.providers.anthropic import AnthropicConfig, AnthropicProvider
+    from harness.sensitivity import Level
+
+    return AnthropicProvider(client, AnthropicConfig(**cfg), clearance=clearance or Level.RESTRICTED)

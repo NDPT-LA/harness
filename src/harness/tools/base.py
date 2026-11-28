@@ -25,6 +25,16 @@ class ToolError(Exception):
 class ToolOutcome:
     content: str
     is_error: bool = False
+    # Sensitivity the tool itself declares for this result (int value of
+    # harness.sensitivity.Level). The agent also scans content and paths.
+    level: int = 0
+
+
+@dataclass
+class ToolContext:
+    """Per-call information a tool may ask for (`wants_context=True`)."""
+
+    level: int = 0  # current conversation sensitivity
 
 
 @dataclass
@@ -40,6 +50,8 @@ class Tool:
     native_definition: dict[str, Any] | None = None
     # Safe to run concurrently with other calls in the same turn.
     parallel_safe: bool = False
+    # If True, fn is called as fn(args, ctx: ToolContext).
+    wants_context: bool = False
 
     def definition(self) -> dict[str, Any]:
         if self.native_definition is not None:
@@ -70,7 +82,7 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self.tools.get(name)
 
-    def run(self, name: str, raw_input: Any) -> ToolOutcome:
+    def run(self, name: str, raw_input: Any, ctx: ToolContext | None = None) -> ToolOutcome:
         tool = self.tools.get(name)
         if tool is None:
             return ToolOutcome(f"Unknown tool: {name}", is_error=True)
@@ -79,7 +91,8 @@ class ToolRegistry:
         except ValidationError as exc:
             return ToolOutcome(f"Invalid input for {name}: {exc}", is_error=True)
         try:
-            return ToolOutcome(tool.fn(args))
+            out = tool.fn(args, ctx or ToolContext()) if tool.wants_context else tool.fn(args)
+            return out if isinstance(out, ToolOutcome) else ToolOutcome(str(out))
         except ToolError as exc:
             return ToolOutcome(str(exc), is_error=True)
         except Exception as exc:  # a tool bug must not kill the agent loop

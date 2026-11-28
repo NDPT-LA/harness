@@ -1,6 +1,6 @@
 import pytest
 
-from fakes import FakeClient, resp, text, tool_use
+from fakes import FakeClient, claude, resp, text, tool_use
 
 from harness.agent import Agent
 from harness.tools.base import ToolRegistry
@@ -59,6 +59,6 @@ def test_memory_persists_across_agents(tmp_path):
         reg = ToolRegistry()
         reg.register(memory_tool(MemoryStore(store_dir)))
         client = FakeClient(resp("tool_use", *calls), resp("end_turn", text("ok")))
-        Agent(client, reg).run(task)
+        Agent(claude(client), reg).run(task)
     assert "user likes tabs" in client.requests[1]["messages"][-1]["content"][0]["content"]
     assert client.requests[0]["tools"] == [{"type": "memory_20250818", "name": "memory"}]

@@ -1,12 +1,13 @@
 [project]
 name = "harness"
 version = "0.1.0"
-description = "A small, dependency-light agent harness on the Claude Messages API."
+description = "A small agent harness for Claude and OpenAI-compatible models, with sensitivity-based routing."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
     "anthropic>=1.1",
+    "openai>=3.60.0",
     "pydantic>=2.7",
 ]
 

@@ -10,3 +10,4 @@ sandbox/
 # Private notes (not published)
 docs/lessons/
 .harness/
+harness.toml

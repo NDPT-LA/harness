@@ -1,6 +1,6 @@
 # harness
 
-A small, readable agent harness built directly on the Claude Messages API: no agent framework, just the loop, the tools, and the guardrails.
+A small, readable agent harness with no agent framework: just the loop, the tools, and the guardrails. It works with **Claude** and with any **OpenAI-compatible** endpoint, local (Ollama, LM Studio, vLLM, llama.cpp) or cloud (OpenAI, Gemini, OpenRouter, Groq, DeepSeek). Each request is routed to a model by **how sensitive the data in the conversation is**.
 
 ```
           ┌────────────────────────── harness ──────────────────────────┐
@@ -14,14 +14,37 @@ A small, readable agent harness built directly on the Claude Messages API: no ag
           └───────────────────────────────────── answer ─────────────────┘
 ```
 
+## Sensitivity-based routing
+
+Every provider has a *clearance*. Everything that enters the conversation (the task, every tool result) is classified, and the conversation's level is the highest seen so far. Before **every** request the router picks a provider cleared for that level:
+
+```
+public  <  internal  <  confidential  <  restricted
+                        (personal data)  (credentials, keys)
+
+task: "refactor app.py"            level=public        -> claude (cleared: internal)
+  read_file app.py                 level=public        -> claude
+  read_file .env  (STRIPE_KEY=...) level=restricted    -> local  (cleared: restricted)
+  ...rest of the session                               -> local
+```
+
+- **Only goes up.** Once a secret is in the history, it would be sent with every later request, so the session stays on the cleared provider.
+- **Blocked, not leaked.** If no provider is cleared for the level, the run stops (`stop_reason="blocked"`) and nothing is sent.
+- **Detection.** Path rules (`.env`, `*.pem`, your own globs), content rules (API keys, private keys, `PASSWORD=`, emails, phone numbers, Vietnamese citizen IDs, Luhn-valid card numbers), a per-session floor (`--level confidential`), and levels declared by tools.
+- **Propagation.** A sub-agent's report carries the level of what the sub-agent read, even when it is paraphrased. Memory files remember the level they were written at.
+- **Portable history.** The transcript is stored in a provider-neutral form and rendered per provider, so a session can move from cloud to local mid-task. Claude's own turns (thinking, compaction blocks) still go back to Claude unchanged.
+
+Regexes miss paraphrased secrets, so treat path rules and the session floor as the primary control and content scanning as a safety net.
+
 ## Features
 
+- **Any model.** Claude (with adaptive thinking, effort, prompt caching, compaction and refusal fallbacks), or any OpenAI-compatible chat endpoint with tool calling, including the reasoning stream from local reasoning models.
 - **Agent loop.** Handles every `stop_reason` (`tool_use`, `end_turn`, `max_tokens`, `refusal`, `pause_turn`, `compaction`). Parallel tool calls come back as one message. History is append-only, the number of turns is capped, and tool errors are sent back to the model instead of crashing the loop.
 - **Streaming.** Text and reasoning summaries stream live. Tool inputs stream as they are generated, are checked against pydantic schemas on arrival, and a turn is retried if its tool JSON cannot be parsed.
 - **Context management.** Server-side compaction, with optional clearing of old tool results. Token counting via `/tokens`. Prompt caching works because the request prefix never changes between turns.
 - **Permissions.** Ordered allow / ask / deny rules. Shell commands chained with `;`, `&&`, `|`, `$(…)` or redirects are never auto-allowed. A denial reaches the model with its reason.
 - **Sandbox.** File tools cannot leave the workspace. Optionally, shell commands run in a throwaway Docker container with no network, resource limits and only the workspace mounted.
-- **Memory.** Persistent memory across sessions through Anthropic's `memory_20250818` tool, stored in a local directory.
+- **Memory.** Persistent memory across sessions, stored in a local directory. Claude uses its built-in `memory_20250818` tool; other providers get an equivalent schema.
 - **Sub-agents.** A `delegate` tool runs a task in a fresh agent with read-only tools and its own context, and returns only its report. Several delegations in one turn run in parallel.
 - **Observability.** A JSONL trace of every event (one file per sub-agent) and per-task token and dollar cost.
 
@@ -30,8 +53,18 @@ A small, readable agent harness built directly on the Claude Messages API: no ag
 ```bash
 uv sync
 export ANTHROPIC_API_KEY=sk-ant-...      # or: ant auth login
+uv run harness --workspace ./sandbox     # Claude only (cleared for internal)
+```
+
+With a local model for sensitive data:
+
+```bash
+ollama pull qwen3:14b
+cp harness.example.toml harness.toml     # claude (internal) + local (restricted)
 uv run harness --workspace ./sandbox
 ```
+
+Local only: set `default = "local"`, or run `uv run harness --provider local`.
 
 ```
 you> create fizzbuzz.py with pytest tests and make them pass
@@ -42,32 +75,42 @@ you> create fizzbuzz.py with pytest tests and make them pass
 | Flag | Default | |
 |---|---|---|
 | `--workspace DIR` | `./sandbox` | The only directory the agent's file tools can touch |
-| `--model` | `claude-opus-5-5` | |
-| `--effort` | `high` | `low` · `medium` · `high` · `xhigh` · `max` |
+| `--config FILE` | `harness.toml` | Providers, routing, sensitivity rules |
+| `--provider ID` | config default | Default provider for this session |
+| `--model NAME` | | Override the default provider's model |
+| `--level LEVEL` | config floor | Session sensitivity floor |
 | `--docker` | off | Run shell commands in a Docker sandbox |
 | `--memory-dir DIR` | `.harness/memory` | `''` disables memory |
 | `--no-subagents` | | Disable the `delegate` tool |
 | `--yolo` | | Skip all approval prompts |
 
-In the REPL, `/tokens` shows the size of the next request.
+In the REPL, `/tokens` shows the size of the next request (Claude only) and `/level` shows the conversation's sensitivity.
 
 ## Use as a library
 
 ```python
-import anthropic
-from harness import Agent, AgentConfig
+import anthropic, openai
+from harness import Agent, Level, Router
 from harness.permissions import PermissionPolicy
+from harness.providers import AnthropicConfig, AnthropicProvider, OpenAICompatProvider, OpenAIConfig
 from harness.tools.builtin import Workspace, default_registry
 
+claude = AnthropicProvider(anthropic.Anthropic().beta.messages, AnthropicConfig(effort="medium"),
+                           clearance=Level.INTERNAL)
+local = OpenAICompatProvider(openai.OpenAI(base_url="http://localhost:11434/v1", api_key="ollama"),
+                             OpenAIConfig(model="qwen3:14b", price_input=0, price_output=0),
+                             id="local", clearance=Level.RESTRICTED)
+
 agent = Agent(
-    client=anthropic.Anthropic().beta.messages,
-    tools=default_registry(Workspace("./sandbox")),
-    config=AgentConfig(effort="medium"),
+    Router([claude, local], default="claude"),
+    default_registry(Workspace("./sandbox")),
     approver=PermissionPolicy().approver(lambda name, inp: input(f"{name}? ") == "y"),
 )
 result = agent.run("List the files and summarize what this project does.")
-print(result.final_text, result.usage)
+print(result.final_text, result.providers_used, result.level, result.cost_usd)
 ```
+
+Or build everything from a config file with `harness.config.load_config("harness.toml")`.
 
 To add a tool, write a pydantic input model and a function:
 
@@ -86,7 +129,12 @@ registry.register(Tool("get_weather", "Get current weather for a city.", Weather
 
 ```
 src/harness/
-  agent.py          agent loop, request building, streaming
+  agent.py          provider-neutral agent loop
+  transcript.py     neutral message types
+  providers/        anthropic.py, openai_compat.py, base.py (Provider protocol)
+  router.py         pick a provider cleared for the conversation level
+  sensitivity.py    levels and the detector
+  config.py         harness.toml loader and presets
   tools/base.py     Tool, ToolRegistry (validation, dispatch)
   tools/builtin.py  list_dir, read_file, write_file, run_shell; Local/Docker shell
   tools/memory.py   memory_20250818 backend

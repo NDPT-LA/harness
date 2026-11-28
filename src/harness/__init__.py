@@ -1,6 +1,9 @@
-"""harness - a small, readable agent harness on the Claude Messages API."""
+"""harness - a small, provider-neutral agent harness."""
 
 from harness.agent import Agent, AgentConfig, RunResult
+from harness.router import NoProviderCleared, Router
+from harness.sensitivity import Detector, Level
 from harness.tools.base import Tool, ToolRegistry
 
-__all__ = ["Agent", "AgentConfig", "RunResult", "Tool", "ToolRegistry"]
+__all__ = ["Agent", "AgentConfig", "Detector", "Level", "NoProviderCleared", "RunResult", "Router",
+           "Tool", "ToolRegistry"]

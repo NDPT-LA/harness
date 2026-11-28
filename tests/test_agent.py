@@ -1,13 +1,13 @@
 """Offline tests: a scripted fake client stands in for the Claude API."""
 
-from fakes import FakeClient, resp, text, tool_use
+from fakes import FakeClient, claude, resp, text, tool_use
 
 from harness.agent import Agent, AgentConfig
 from harness.tools.builtin import Workspace, default_registry
 
 
 def make_agent(tmp_path, client, **kw):
-    return Agent(client, default_registry(Workspace(tmp_path)), AgentConfig(), **kw)
+    return Agent(claude(client), default_registry(Workspace(tmp_path)), **kw)
 
 
 def test_plain_answer(tmp_path):
@@ -65,12 +65,12 @@ def test_max_tokens_does_not_run_truncated_tool(tmp_path):
     result = agent.run("write")
     assert result.stop_reason == "max_tokens"
     assert not (tmp_path / "x.txt").exists()
-    assert agent.messages[-1]["content"][0]["tool_use_id"] == "t1"
+    assert agent.transcript[-1].results[0].tool_call_id == "t1"
 
 
 def test_max_turns_bounds_the_loop(tmp_path):
     looping = [resp("tool_use", tool_use(f"t{i}", "list_dir", {})) for i in range(5)]
-    agent = Agent(FakeClient(*looping), default_registry(Workspace(tmp_path)), AgentConfig(max_turns=3))
+    agent = Agent(claude(FakeClient(*looping)), default_registry(Workspace(tmp_path)), AgentConfig(max_turns=3))
     result = agent.run("loop")
     assert result.stop_reason == "max_turns"
     assert result.turns == 3

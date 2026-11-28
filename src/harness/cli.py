@@ -1,4 +1,4 @@
-"""Interactive REPL: `uv run harness --workspace ./sandbox`."""
+"""Interactive REPL: `uv run harness --workspace ./sandbox [--config harness.toml]`."""
 
 from __future__ import annotations
 
@@ -9,17 +9,25 @@ from pathlib import Path
 from typing import Any
 
 from harness.agent import Agent, AgentConfig
+from harness.config import load_config
 from harness.permissions import PermissionPolicy
-from harness.pricing import cost_usd
-from harness.tools.builtin import DockerShell, LocalShell, Workspace, default_registry
+from harness.sensitivity import Level
 from harness.subagents import UsageSink, delegate_tool
 from harness.tools.base import ToolRegistry
+from harness.tools.builtin import DockerShell, LocalShell, Workspace, default_registry
 from harness.tools.memory import MemoryStore, memory_tool
 from harness.trace import Trace
 
+DIM, BOLD, RESET = "\033[2m", "\033[1m", "\033[0m"
+_state = {"kind": "", "speaker": "assistant"}
+
+
+def _reset_stream() -> None:
+    _state["kind"] = ""
+
 
 def ask_approval(name: str, tool_input: dict[str, Any]) -> bool:
-    _last_kind[0] = ""
+    _reset_stream()
     preview = json.dumps(tool_input, ensure_ascii=False, indent=2)
     if len(preview) > 1500:
         preview = preview[:1500] + "\n..."
@@ -27,40 +35,51 @@ def ask_approval(name: str, tool_input: dict[str, Any]) -> bool:
     return input("Allow? [y/N] ").strip().lower() in {"y", "yes"}
 
 
-DIM, RESET = "\033[2m", "\033[0m"
-_last_kind: list[str] = [""]
-
-
 def print_delta(kind: str, chunk: str) -> None:
-    """Stream tokens to the terminal; reasoning summaries are dimmed."""
-    if kind != _last_kind[0]:
-        print(f"\n{DIM}[thinking]{RESET} " if kind == "thinking" else "\nclaude> ", end="")
-        _last_kind[0] = kind
+    """Stream tokens to the terminal; reasoning is dimmed."""
+    if kind != _state["kind"]:
+        print(f"\n{DIM}[thinking]{RESET} " if kind == "thinking" else f"\n{_state['speaker']}> ", end="")
+        _state["kind"] = kind
     print(f"{DIM}{chunk}{RESET}" if kind == "thinking" else chunk, end="", flush=True)
 
 
 def print_tool(name: str, tool_input: dict[str, Any], result: str, is_error: bool) -> None:
-    _last_kind[0] = ""
+    _reset_stream()
     arg = json.dumps(tool_input, ensure_ascii=False)
     arg = arg if len(arg) <= 120 else arg[:117] + "..."
     first = result.splitlines()[0] if result else ""
-    mark = "x" if is_error else "ok"
-    print(f"\n{DIM}  -> {name} {arg}  [{mark}] {first[:100]}{RESET}", end="")
+    print(f"\n{DIM}  -> {name} {arg}  [{'x' if is_error else 'ok'}] {first[:100]}{RESET}", end="")
+
+
+def print_route(provider, level: Level, reason: str) -> None:
+    _reset_stream()
+    _state["speaker"] = provider.id
+    print(f"\n{BOLD}[route] {provider.id} ({provider.model}) | level={level} | {reason}{RESET}", end="")
 
 
 def main() -> None:
-    import anthropic
-
-    parser = argparse.ArgumentParser(description="A small agent harness on the Claude API.")
+    parser = argparse.ArgumentParser(description="A provider-neutral agent harness.")
     parser.add_argument("--workspace", default="./sandbox", help="Directory the agent may touch.")
-    parser.add_argument("--model", default=AgentConfig.model)
-    parser.add_argument("--effort", default=AgentConfig.effort)
+    parser.add_argument("--config", default="harness.toml", help="Providers, routing and sensitivity rules.")
+    parser.add_argument("--provider", help="Use this provider id from the config as the default.")
+    parser.add_argument("--model", help="Override the default provider's model.")
+    parser.add_argument("--level", choices=[str(lv) for lv in Level],
+                        help="Session sensitivity floor (overrides the config).")
     parser.add_argument("--yolo", action="store_true", help="Skip approval prompts (careful).")
     parser.add_argument("--docker", action="store_true", help="Run shell commands in a Docker sandbox.")
     parser.add_argument("--no-subagents", action="store_true", help="Disable the delegate tool.")
     parser.add_argument("--memory-dir", default=".harness/memory",
                         help="Persistent memory directory ('' to disable).")
     args = parser.parse_args()
+
+    cfg = load_config(args.config)
+    target = args.provider or cfg.router.default_provider.id
+    if args.model:
+        cfg = load_config(args.config, {target: {"model": args.model}})
+    if args.provider:
+        cfg.router.get(args.provider)  # KeyError for an unknown id
+        cfg.router.default = args.provider
+    floor = Level.parse(args.level) if args.level else cfg.floor
 
     root = Path(args.workspace)
     root.mkdir(parents=True, exist_ok=True)
@@ -71,8 +90,7 @@ def main() -> None:
     if args.memory_dir:
         tools.register(memory_tool(MemoryStore(args.memory_dir)))
 
-    client = anthropic.Anthropic().beta.messages
-    config = AgentConfig(model=args.model, effort=args.effort)
+    config = AgentConfig(floor=floor)
     sink = UsageSink()
     if not args.no_subagents:
         def read_only_tools() -> ToolRegistry:
@@ -81,20 +99,24 @@ def main() -> None:
                 reg.register(full.tools[name])
             return reg
 
-        tools.register(delegate_tool(client, read_only_tools, config, sink,
-                                     trace_dir=str(trace_path.with_suffix(""))))
+        tools.register(delegate_tool(cfg.router, read_only_tools, config, sink,
+                                     trace_dir=str(trace_path.with_suffix("")), detector=cfg.detector))
 
     agent = Agent(
-        client=client,
-        tools=tools,
-        config=config,
+        cfg.router,
+        tools,
+        config,
         approver=(lambda *_: True) if args.yolo else PermissionPolicy().approver(ask_approval),
+        detector=cfg.detector,
         trace=Trace(trace_path),
         on_delta=print_delta,
         on_tool=print_tool,
+        on_route=print_route,
     )
+    providers = ", ".join(f"{p.id}:{p.model}({p.clearance})" for p in cfg.router.providers)
+    print(f"providers: {providers}  default: {cfg.router.default_provider.id}  floor: {floor}")
     print(f"workspace: {root.resolve()}  trace: {trace_path}")
-    print("commands: /tokens (context size)  Ctrl-D to quit")
+    print("commands: /tokens  /level  Ctrl-D to quit")
     while True:
         try:
             task = input("\nyou> ").strip()
@@ -104,26 +126,25 @@ def main() -> None:
         if not task:
             continue
         if task == "/tokens":
-            if agent.messages:
-                print(f"next request input: {agent.count_context_tokens():,} tokens")
-            else:
-                print("no conversation yet")
+            n = agent.count_context_tokens() if agent.transcript else 0
+            print("not supported by this provider" if n is None else f"next request input: {n:,} tokens")
             continue
-        _last_kind[0] = ""
-        sub_before = sink.usage.input_tokens + sink.usage.output_tokens
-        sub_cost_before = cost_usd(config.model, sink.usage) or 0.0
+        if task == "/level":
+            print(f"conversation level: {agent.level}")
+            continue
+        _reset_stream()
+        sub_tokens, sub_cost = sink.usage.total, sink.cost_usd
         result = agent.run(task)
         u = result.usage
-        cost = cost_usd(agent.config.model, u)
-        sub_cost = (cost_usd(config.model, sink.usage) or 0.0) - sub_cost_before
-        if cost is not None:
-            cost += sub_cost
-        cost_s = f" | ${cost:.4f}" if cost is not None else ""
-        sub_tokens = sink.usage.input_tokens + sink.usage.output_tokens - sub_before
+        sub_tokens, sub_cost = sink.usage.total - sub_tokens, sink.cost_usd - sub_cost
+        if result.stop_reason == "blocked":
+            print(f"\n{BOLD}[blocked]{RESET} {result.final_text}")
+        cost = result.cost_usd
+        cost_s = f" | ${cost + sub_cost:.4f}" if cost is not None and sink.cost_known else " | cost unknown"
         if sub_tokens:
             cost_s += f" (sub-agents: {sub_tokens:,} tok)"
-        print(f"\n\n[{result.stop_reason} | turns={result.turns} | in={u.input_tokens} "
-              f"cache_read={u.cache_read_input_tokens} cache_write={u.cache_creation_input_tokens} "
+        print(f"\n\n[{result.stop_reason} | {'+'.join(result.providers_used) or '-'} | level={result.level} "
+              f"| turns={result.turns} | in={u.input_tokens} cache_read={u.cache_read_input_tokens} "
               f"out={u.output_tokens}{cost_s}]")
 
 

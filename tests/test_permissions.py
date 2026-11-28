@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fakes import FakeClient, resp, text, tool_use
+from fakes import FakeClient, claude, resp, text, tool_use
 
 from harness.agent import Agent
 from harness.permissions import Decision, PermissionPolicy
@@ -46,7 +46,7 @@ def test_policy_denial_reason_reaches_model(tmp_path):
     )
     asked = []
     approver = policy.approver(lambda *a: asked.append(a) or True)
-    Agent(client, default_registry(Workspace(tmp_path)), approver=approver).run("x")
+    Agent(claude(client), default_registry(Workspace(tmp_path)), approver=approver).run("x")
     result = client.requests[1]["messages"][-1]["content"][0]
     assert result["is_error"] and "Blocked by policy" in result["content"]
     assert asked == []  # a DENY never reaches the human
@@ -59,7 +59,7 @@ def test_allowed_command_runs_without_asking(tmp_path):
         resp("end_turn", text("ok")),
     )
     approver = policy.approver(lambda *a: (_ for _ in ()).throw(AssertionError("asked")))
-    Agent(client, default_registry(Workspace(tmp_path)), approver=approver).run("x")
+    Agent(claude(client), default_registry(Workspace(tmp_path)), approver=approver).run("x")
     assert "f.txt" in client.requests[1]["messages"][-1]["content"][0]["content"]
 
 

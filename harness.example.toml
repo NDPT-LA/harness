@@ -1,0 +1,39 @@
+# Copy to harness.toml and edit.
+#
+# Every request goes to the default provider if its clearance covers the
+# conversation's sensitivity; otherwise to the first provider (in `order`)
+# that does. If none does, the harness stops without sending anything.
+#
+# Levels: public < internal < confidential < restricted
+
+[routing]
+default = "claude"
+order = ["claude", "local"]
+
+[providers.claude]
+type = "anthropic"            # reads ANTHROPIC_API_KEY (or an `ant auth login` profile)
+model = "claude-opus-5-5"
+effort = "high"
+clearance = "internal"
+
+[providers.local]
+preset = "ollama"             # ollama | lmstudio | vllm | llamacpp | openai | gemini | openrouter | groq | deepseek
+model = "qwen3:14b"           # must support tool calling
+clearance = "restricted"      # local presets default to restricted
+
+# A cloud OpenAI-compatible provider:
+# [providers.gpt]
+# preset = "openai"           # reads OPENAI_API_KEY
+# model = "gpt-5"
+# clearance = "internal"
+# price_input = 1.25          # USD per 1M tokens, for cost reporting
+# price_output = 10.0
+
+[sensitivity]
+floor = "public"              # minimum level for every session
+allow = ["mycompany-test.local"]   # substrings that never count as sensitive
+
+[sensitivity.paths]           # glob -> level, matched on the path and file name
+"data/customers/*" = "confidential"
+"secrets/*" = "restricted"
+"*.sql" = "confidential"

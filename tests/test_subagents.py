@@ -1,7 +1,7 @@
 import threading
 import time
 
-from fakes import FakeClient, resp, text, tool_use
+from fakes import FakeClient, claude, resp, text, tool_use
 
 from harness.agent import Agent
 from harness.subagents import SUBAGENT_SYSTEM, UsageSink, delegate_tool
@@ -45,8 +45,8 @@ def test_delegate_returns_report_and_isolates_context(tmp_path):
     client = RoutingClient(lead, sub)
     sink = UsageSink()
     reg = ToolRegistry()
-    reg.register(delegate_tool(client, read_only(tmp_path), sink=sink))
-    Agent(client, reg).run("what is in notes?")
+    reg.register(delegate_tool(claude(client), read_only(tmp_path), sink=sink))
+    Agent(claude(client), reg).run("what is in notes?")
 
     # The lead sees only the report, not the file contents tool_result.
     lead_result = lead.requests[1]["messages"][-1]["content"][0]["content"]
@@ -76,7 +76,7 @@ def test_parallel_safe_tools_run_concurrently():
         resp("tool_use", *[tool_use(f"t{i}", "slow", {"path": "x"}) for i in range(4)]),
         resp("end_turn", text("ok")),
     )
-    Agent(client, reg).run("go")
+    Agent(claude(client), reg).run("go")
     assert peak[0] > 1
     ids = [r["tool_use_id"] for r in client.requests[1]["messages"][-1]["content"]]
     assert ids == ["t0", "t1", "t2", "t3"]  # original order preserved

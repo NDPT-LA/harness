@@ -1,0 +1,188 @@
+"""Any OpenAI-compatible Chat Completions endpoint.
+
+One adapter covers local servers (Ollama, LM Studio, vLLM, llama.cpp server)
+and cloud APIs that speak the same protocol (OpenAI, Gemini's OpenAI
+endpoint, OpenRouter, Groq, DeepSeek, Together, ...). The model must support
+tool / function calling.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from harness.providers.base import DeltaCallback
+from harness.sensitivity import Level
+from harness.tools.base import Tool
+from harness.transcript import (
+    END, MAX_TOKENS, REFUSAL, TOOL_USE,
+    AssistantMessage, Message, ToolCall, ToolResultsMessage, Turn, Usage, UserMessage,
+)
+
+
+@dataclass
+class OpenAIConfig:
+    model: str
+    max_tokens: int | None = 8192
+    temperature: float | None = None
+    stream: bool = True
+    # Ask for a usage chunk at the end of the stream. Turn off for servers
+    # that reject `stream_options`.
+    stream_usage: bool = True
+    # USD per 1M tokens; 0 for local models, None = unknown.
+    price_input: float | None = None
+    price_output: float | None = None
+    # Extra fields for server-specific options (e.g. {"reasoning_effort": "high"}).
+    extra_body: dict[str, Any] = field(default_factory=dict)
+
+
+class OpenAICompatProvider:
+    def __init__(self, client: Any, config: OpenAIConfig, id: str = "openai",
+                 clearance: Level = Level.INTERNAL):
+        """`client` is `openai.OpenAI(base_url=..., api_key=...)` (or a test fake)."""
+        self.client = client
+        self.config = config
+        self.id = id
+        self.model = config.model
+        self.clearance = clearance
+
+    # -- rendering ----------------------------------------------------------
+    def render(self, system: str, transcript: list[Message]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        for m in transcript:
+            if isinstance(m, UserMessage):
+                out.append({"role": "user", "content": m.text})
+            elif isinstance(m, AssistantMessage):
+                msg: dict[str, Any] = {"role": "assistant", "content": m.text or None}
+                if m.tool_calls:
+                    msg["tool_calls"] = [{
+                        "id": c.id,
+                        "type": "function",
+                        "function": {"name": c.name, "arguments": json.dumps(c.input, ensure_ascii=False)},
+                    } for c in m.tool_calls]
+                if msg["content"] is None and "tool_calls" not in msg:
+                    msg["content"] = ""
+                out.append(msg)
+            elif isinstance(m, ToolResultsMessage):
+                for r in m.results:  # one `tool` message per call
+                    content = f"ERROR: {r.content}" if r.is_error else r.content
+                    out.append({"role": "tool", "tool_call_id": r.tool_call_id, "content": content})
+        return out
+
+    @staticmethod
+    def tool_definitions(tools: list[Tool]) -> list[dict[str, Any]]:
+        defs = []
+        for t in sorted(tools, key=lambda t: t.name):
+            d = t.definition()
+            defs.append({"type": "function", "function": {
+                "name": d["name"], "description": d["description"], "parameters": d["input_schema"]}})
+        return defs
+
+    def request(self, system: str, tools: list[Tool], transcript: list[Message]) -> dict[str, Any]:
+        cfg = self.config
+        req: dict[str, Any] = {"model": cfg.model, "messages": self.render(system, transcript)}
+        if tools:
+            req["tools"] = self.tool_definitions(tools)
+        if cfg.max_tokens:
+            req["max_tokens"] = cfg.max_tokens
+        if cfg.temperature is not None:
+            req["temperature"] = cfg.temperature
+        if cfg.stream:
+            req["stream"] = True
+            if cfg.stream_usage:
+                req["stream_options"] = {"include_usage": True}
+        if cfg.extra_body:
+            req["extra_body"] = cfg.extra_body
+        return req
+
+    # -- calling ------------------------------------------------------------
+    def complete(self, system, tools, transcript, on_delta: DeltaCallback | None = None) -> Turn:
+        req = self.request(system, tools, transcript)
+        if self.config.stream:
+            text, raw_calls, finish, usage = self._consume_stream(self.client.chat.completions.create(**req), on_delta)
+        else:
+            resp = self.client.chat.completions.create(**req)
+            choice = resp.choices[0]
+            text = choice.message.content or ""
+            raw_calls = [{"id": c.id, "name": c.function.name, "arguments": c.function.arguments or ""}
+                         for c in (choice.message.tool_calls or [])]
+            finish = choice.finish_reason
+            usage = _usage(getattr(resp, "usage", None))
+
+        calls = [_parse_call(i, c) for i, c in enumerate(raw_calls)]
+        if finish == "length":
+            stop = MAX_TOKENS
+        elif finish == "content_filter":
+            stop = REFUSAL
+        elif calls:
+            # Some local servers report "stop" even when they returned tool calls.
+            stop = TOOL_USE
+        else:
+            stop = END
+        return Turn(text.strip(), calls, stop, usage)
+
+    @staticmethod
+    def _consume_stream(stream: Any, on_delta: DeltaCallback | None):
+        text_parts: list[str] = []
+        calls: dict[int, dict[str, str]] = {}
+        finish = None
+        usage = Usage()
+        for chunk in stream:
+            if getattr(chunk, "usage", None):
+                usage = _usage(chunk.usage)
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            delta = choice.delta
+            # Reasoning models on vLLM / Ollama / DeepSeek stream their reasoning
+            # in a side field; show it, but never send it back.
+            reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+            if reasoning and on_delta:
+                on_delta("thinking", reasoning)
+            if delta.content:
+                text_parts.append(delta.content)
+                if on_delta:
+                    on_delta("text", delta.content)
+            for tc in delta.tool_calls or []:
+                slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                if tc.id:
+                    slot["id"] = tc.id
+                if tc.function and tc.function.name:
+                    slot["name"] += tc.function.name
+                if tc.function and tc.function.arguments:
+                    slot["arguments"] += tc.function.arguments
+            if choice.finish_reason:
+                finish = choice.finish_reason
+        return "".join(text_parts), [calls[i] for i in sorted(calls)], finish, usage
+
+    def cost(self, usage: Usage) -> float | None:
+        cfg = self.config
+        if cfg.price_input is None or cfg.price_output is None:
+            return None
+        return (usage.input_tokens * cfg.price_input + usage.output_tokens * cfg.price_output) / 1_000_000
+
+    def count_tokens(self, system, tools, transcript) -> int | None:
+        return None
+
+
+def _usage(u: Any) -> Usage:
+    if u is None:
+        return Usage()
+    details = getattr(u, "prompt_tokens_details", None)
+    cached = (getattr(details, "cached_tokens", 0) or 0) if details else 0
+    prompt = getattr(u, "prompt_tokens", 0) or 0
+    return Usage(input_tokens=prompt - cached, output_tokens=getattr(u, "completion_tokens", 0) or 0,
+                 cache_read_input_tokens=cached)
+
+
+def _parse_call(index: int, raw: dict[str, str]) -> ToolCall:
+    call_id = raw.get("id") or f"call_{index}"
+    args = raw.get("arguments") or "{}"
+    try:
+        parsed = json.loads(args)
+        if not isinstance(parsed, dict):
+            raise ValueError("arguments must be a JSON object")
+        return ToolCall(call_id, raw.get("name", ""), parsed)
+    except ValueError as exc:
+        return ToolCall(call_id, raw.get("name", ""), {}, parse_error=f"{exc}: {args[:500]}")

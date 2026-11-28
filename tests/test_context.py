@@ -1,4 +1,4 @@
-from fakes import FakeClient, resp, text
+from fakes import FakeClient, claude, resp, text
 
 from harness.agent import Agent, AgentConfig
 from harness.tools.builtin import Workspace, default_registry
@@ -6,7 +6,7 @@ from harness.tools.builtin import Workspace, default_registry
 
 def first_request(tmp_path, **cfg):
     client = FakeClient(resp("end_turn", text("ok")))
-    Agent(client, default_registry(Workspace(tmp_path)), AgentConfig(**cfg)).run("hi")
+    Agent(claude(client, **cfg), default_registry(Workspace(tmp_path))).run("hi")
     return client.requests[0]
 
 
@@ -35,7 +35,7 @@ def test_compaction_block_is_kept_in_history(tmp_path):
     from types import SimpleNamespace as NS
     compaction = NS(type="compaction", content="summary of earlier turns")
     client = FakeClient(resp("end_turn", compaction, text("ok")), resp("end_turn", text("again")))
-    agent = Agent(client, default_registry(Workspace(tmp_path)))
+    agent = Agent(claude(client), default_registry(Workspace(tmp_path)))
     agent.run("one")
     agent.run("two")
     # The compaction block goes back to the API untouched on the next request.

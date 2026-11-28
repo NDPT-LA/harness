@@ -36,8 +36,10 @@ PRICES: dict[str, Price] = {
 def cost_usd(model: str, usage) -> float | None:
     """`usage` is a harness Usage. Returns None for a model not in the table."""
     p = PRICES.get(model)
-    if p is None:
-        return None
+    return cost_from_price(p, usage) if p else None
+
+
+def cost_from_price(p: Price, usage) -> float:
     return (
         usage.input_tokens * p.input
         + usage.output_tokens * p.output
