@@ -1,0 +1,97 @@
+"""Permission policy: decide allow / ask / deny for each tool call.
+
+Rules are checked in order; the first match wins. A rule matches a tool name
+and a glob over the call's "subject" (the shell command, or the file path).
+
+    ALLOW  run without asking (safe, read-only things like `pytest`, `git diff`)
+    ASK    ask the human
+    DENY   refuse, and tell the model why so it does not just retry
+
+Key subtlety: a shell command containing `;`, `&&`, `|`, `$(`, backticks or
+redirects is never auto-allowed - `ls; rm -rf ~` starts with `ls`.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable
+
+
+class Decision(str, Enum):
+    ALLOW = "allow"
+    ASK = "ask"
+    DENY = "deny"
+
+
+@dataclass(frozen=True)
+class Rule:
+    tool: str  # tool name or "*"
+    pattern: str  # glob over the subject
+    decision: Decision
+
+
+# Anything that chains, substitutes, or redirects - cannot be judged by prefix.
+_SHELL_META = re.compile(r"[;&|`<>]|\$\(|\n")
+
+
+def subject_of(tool: str, tool_input: dict[str, Any]) -> str:
+    if tool == "run_shell":
+        return str(tool_input.get("command", "")).strip()
+    if "path" in tool_input:
+        return str(tool_input["path"])
+    return ""
+
+
+DEFAULT_RULES: list[Rule] = [
+    # Hard denies first.
+    Rule("run_shell", "sudo *", Decision.DENY),
+    Rule("run_shell", "rm -rf /*", Decision.DENY),
+    Rule("run_shell", "*curl * | *sh*", Decision.DENY),
+    Rule("write_file", ".git/*", Decision.DENY),
+    # Read-only / test commands are fine.
+    # Note: no `cat *` / `ls *` - the shell is not confined to the workspace
+    # like read_file is, so `cat ~/.ssh/id_rsa` would sail through.
+    Rule("run_shell", "ls", Decision.ALLOW),
+    Rule("run_shell", "pwd", Decision.ALLOW),
+    Rule("run_shell", "pytest*", Decision.ALLOW),
+    Rule("run_shell", "python -m pytest*", Decision.ALLOW),
+    Rule("run_shell", "git status*", Decision.ALLOW),
+    Rule("run_shell", "git diff*", Decision.ALLOW),
+    Rule("run_shell", "git log*", Decision.ALLOW),
+    # Everything else that needs approval: ask.
+    Rule("*", "*", Decision.ASK),
+]
+
+
+@dataclass
+class PermissionPolicy:
+    rules: list[Rule] = field(default_factory=lambda: list(DEFAULT_RULES))
+
+    def decide(self, tool: str, tool_input: dict[str, Any]) -> tuple[Decision, Rule | None]:
+        subject = subject_of(tool, tool_input)
+        for rule in self.rules:
+            if rule.tool not in ("*", tool):
+                continue
+            if not fnmatch.fnmatchcase(subject, rule.pattern):
+                continue
+            if (rule.decision is Decision.ALLOW and tool == "run_shell"
+                    and _SHELL_META.search(subject)):
+                continue  # compound command: never auto-allow, keep looking
+            return rule.decision, rule
+        return Decision.ASK, None
+
+    def approver(self, ask: Callable[[str, dict[str, Any]], bool]) -> Callable[[str, dict[str, Any]], bool | str]:
+        """Adapt the policy to the Agent's approver hook; `ask` handles ASK."""
+
+        def approve(tool: str, tool_input: dict[str, Any]) -> bool | str:
+            decision, rule = self.decide(tool, tool_input)
+            if decision is Decision.ALLOW:
+                return True
+            if decision is Decision.DENY:
+                return f"Blocked by policy rule ({rule.tool}: {rule.pattern!r}). Do not retry this; choose another approach."
+            return ask(tool, tool_input)
+
+        return approve

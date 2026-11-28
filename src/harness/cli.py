@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from harness.agent import Agent, AgentConfig
+from harness.permissions import PermissionPolicy
 from harness.pricing import cost_usd
-from harness.tools.builtin import Workspace, default_registry
+from harness.tools.builtin import DockerShell, LocalShell, Workspace, default_registry
 from harness.trace import Trace
 
 
@@ -52,6 +53,7 @@ def main() -> None:
     parser.add_argument("--model", default=AgentConfig.model)
     parser.add_argument("--effort", default=AgentConfig.effort)
     parser.add_argument("--yolo", action="store_true", help="Skip approval prompts (careful).")
+    parser.add_argument("--docker", action="store_true", help="Run shell commands in a Docker sandbox.")
     args = parser.parse_args()
 
     root = Path(args.workspace)
@@ -60,9 +62,9 @@ def main() -> None:
 
     agent = Agent(
         client=anthropic.Anthropic().beta.messages,
-        tools=default_registry(Workspace(root)),
+        tools=default_registry(Workspace(root), DockerShell() if args.docker else LocalShell()),
         config=AgentConfig(model=args.model, effort=args.effort),
-        approver=(lambda *_: True) if args.yolo else ask_approval,
+        approver=(lambda *_: True) if args.yolo else PermissionPolicy().approver(ask_approval),
         trace=Trace(trace_path),
         on_delta=print_delta,
         on_tool=print_tool,

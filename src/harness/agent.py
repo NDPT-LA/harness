@@ -38,8 +38,9 @@ DEFAULT_SYSTEM = (
     "verify your work (e.g. run the tests) and finish with a short summary of what you did."
 )
 
-# Approver: (tool_name, tool_input) -> True to allow, False to deny.
-Approver = Callable[[str, dict[str, Any]], bool]
+# Approver: (tool_name, tool_input) -> True to allow, False to deny, or a
+# string to deny with that reason (shown to the model).
+Approver = Callable[[str, dict[str, Any]], "bool | str"]
 
 
 def allow_all(_name: str, _input: dict[str, Any]) -> bool:
@@ -225,8 +226,12 @@ class Agent:
                 continue
             tool = self.tools.get(block.name)
             self.trace.log("tool_call", name=block.name, input=block.input)
-            if tool is not None and tool.requires_approval and not self.approver(block.name, block.input):
-                outcome_text, is_error = "The user denied this tool call. Ask or try another approach.", True
+            verdict = self.approver(block.name, block.input) if tool and tool.requires_approval else True
+            if verdict is not True:
+                outcome_text = verdict if isinstance(verdict, str) else (
+                    "The user denied this tool call. Ask or try another approach.")
+                is_error = True
+                self.trace.log("denied", name=block.name, reason=outcome_text)
             else:
                 outcome = self.tools.run(block.name, block.input)
                 outcome_text, is_error = outcome.content, outcome.is_error

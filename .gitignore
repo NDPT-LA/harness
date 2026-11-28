@@ -6,3 +6,6 @@ dist/
 .env
 runs/
 sandbox/
+
+# Private notes (not published)
+docs/lessons/

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Protocol
 
 from pydantic import BaseModel, Field
 
@@ -31,6 +32,40 @@ class Workspace:
         return path
 
 
+class ShellRunner(Protocol):
+    def argv(self, command: str, root: Path) -> list[str]: ...
+
+
+class LocalShell:
+    """Runs on your machine. Only as safe as the permission policy."""
+
+    def argv(self, command: str, root: Path) -> list[str]:
+        return ["/bin/sh", "-c", command]
+
+
+class DockerShell:
+    """Runs each command in a throwaway container.
+
+    - only the workspace is mounted (at /workspace), nothing else of the host
+    - no network by default, so a malicious command cannot exfiltrate data
+    - memory / CPU / process limits; container removed after each command
+    """
+
+    def __init__(self, image: str = "python:3.11-slim", network: bool = False):
+        self.image = image
+        self.network = network
+
+    def argv(self, command: str, root: Path) -> list[str]:
+        return [
+            "docker", "run", "--rm", "-i",
+            "--network", "bridge" if self.network else "none",
+            "--memory", "1g", "--cpus", "1", "--pids-limit", "256",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "-v", f"{root}:/workspace", "-w", "/workspace",
+            self.image, "sh", "-c", command,
+        ]
+
+
 class ListDirInput(BaseModel):
     path: str = Field(".", description="Directory relative to the workspace root.")
 
@@ -49,7 +84,9 @@ class RunShellInput(BaseModel):
     timeout_s: int = Field(60, ge=1, le=600)
 
 
-def default_registry(workspace: Workspace) -> ToolRegistry:
+def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> ToolRegistry:
+    shell = shell or LocalShell()
+
     def list_dir(args: ListDirInput) -> str:
         path = workspace.resolve(args.path)
         if not path.is_dir():
@@ -73,8 +110,7 @@ def default_registry(workspace: Workspace) -> ToolRegistry:
     def run_shell(args: RunShellInput) -> str:
         try:
             proc = subprocess.run(
-                args.command,
-                shell=True,
+                shell.argv(args.command, workspace.root),
                 cwd=workspace.root,
                 capture_output=True,
                 text=True,
