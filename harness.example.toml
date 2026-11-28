@@ -100,6 +100,10 @@ enabled = true                # snapshot files before edits/commands; /checkpoin
 # timeout = 300
 # ok_exit_codes = [0, 5]        # 5 = pytest found no tests
 
+# Long tool results: keep head + tail in the context, the rest via read_output.
+# [context]
+# offload_chars = 8000
+
 # Repo map: an outline of the codebase (classes, functions, signatures; most
 # referenced first) in the system prompt, plus a repo_map(path) tool. Files
 # with a sensitive path are left out of the startup map.

@@ -19,10 +19,13 @@ INSTRUCTION_FILES = ("AGENTS.md",)
 MAX_INSTRUCTIONS_CHARS = 32_000
 
 
-def _truncate(text: str) -> str:
-    if len(text) <= MAX_OUTPUT_CHARS:
+def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+    """Keep the head and the tail: the end of a test run or a stack trace is
+    usually the part that matters."""
+    if len(text) <= limit:
         return text
-    return text[:MAX_OUTPUT_CHARS] + f"\n...[truncated {len(text) - MAX_OUTPUT_CHARS} chars]"
+    head, tail = text[: limit * 3 // 4], text[-(limit // 4):]
+    return f"{head}\n...[truncated {len(text) - len(head) - len(tail)} chars]...\n{tail}"
 
 
 class Workspace:
@@ -34,8 +37,12 @@ class Workspace:
     instead (see harness.instructions).
     """
 
-    def __init__(self, root: str | Path, instruction_files: tuple[str, ...] = INSTRUCTION_FILES):
+    def __init__(self, root: str | Path, instruction_files: tuple[str, ...] = INSTRUCTION_FILES,
+                 max_output: int = MAX_OUTPUT_CHARS):
         self.root = Path(root).resolve()
+        # Per-result cap. Raise it when the agent offloads long results
+        # (AgentConfig.offload_chars): the store then keeps everything.
+        self.max_output = max_output
         self.instruction_files = instruction_files
         self._seen_instructions: set[Path] = {self.root / name for name in instruction_files}
 
@@ -267,7 +274,7 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
         path = workspace.resolve(args.path)
         if not path.is_file():
             raise ToolError(f"File not found: {args.path}")
-        return with_instructions(_truncate(path.read_text(errors="replace")), path)
+        return with_instructions(_truncate(path.read_text(errors="replace"), workspace.max_output), path)
 
     def write_file(args: WriteFileInput) -> str:
         path = workspace.resolve(args.path)
@@ -328,7 +335,7 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
         out = "\n".join(hits) or "(no matches)"
         if truncated:
             out += f"\n...[stopped at {args.max_results} matches; narrow the pattern or path]"
-        return ToolOutcome(_truncate(out), level=level)
+        return ToolOutcome(_truncate(out, workspace.max_output), level=level)
 
     def glob(args: GlobInput) -> str:
         if Path(args.pattern).is_absolute() or ".." in Path(args.pattern).parts:
@@ -357,7 +364,7 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
         except subprocess.TimeoutExpired:
             raise ToolError(f"Command timed out after {args.timeout_s}s")
         out = f"exit_code={proc.returncode}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}"
-        return _truncate(out)
+        return _truncate(out, workspace.max_output)
 
     registry = ToolRegistry()
     registry.register(Tool("list_dir", "List entries of a directory in the workspace.", ListDirInput, list_dir))

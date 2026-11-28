@@ -106,6 +106,9 @@ class AgentConfig:
     # Ask the model to rate each call that needs approval (security_risk);
     # the permission policy can then auto-allow low-risk calls.
     risk_assessment: bool = False
+    # Tool results longer than this many characters keep only head + tail in
+    # the context; the rest is stored and read with read_output (None: off).
+    offload_chars: int | None = None
 
 
 @dataclass
@@ -137,6 +140,12 @@ class Agent:
     ):
         self.router = provider if isinstance(provider, Router) else Router.single(provider)
         self.tools = tools
+        self.outputs = None
+        if config and config.offload_chars:
+            from harness.offload import OutputStore, read_output_tool
+
+            self.outputs = OutputStore(config.offload_chars)
+            tools.tools["read_output"] = read_output_tool(self.outputs)  # bound to this agent's store
         self.config = config or AgentConfig()
         self.approver = approver
         self.detector = detector or Detector()
@@ -363,6 +372,8 @@ class Agent:
             self.trace.log("tool_result", name=call.name, is_error=is_error, level=str(level), content=text)
             if self.on_tool:
                 self.on_tool(call.name, args, text, is_error)
+            if self.outputs is not None and call.name != "read_output":
+                text = self.outputs.offload(text, level)
             text += self._stuck_note(call, text)
             self._consecutive_tool_errors = self._consecutive_tool_errors + 1 if is_error else 0
             if self._consecutive_tool_errors >= self.config.escalate_after_errors:

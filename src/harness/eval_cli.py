@@ -71,6 +71,8 @@ def main() -> None:
     run.add_argument("--todo", action="store_true", help="Give the agent the todo_write plan tool and its gate.")
     run.add_argument("--review", action="store_true", help="A reviewer agent checks the diff before the agent may finish.")
     run.add_argument("--repo-map", action="store_true", help="Put a repo map in the system prompt and add the repo_map tool.")
+    run.add_argument("--offload", type=int, metavar="CHARS",
+                     help="Keep head+tail of tool results over CHARS; the rest via read_output.")
     run.add_argument("--attempts", type=int, default=1,
                      help="Best-of-N: up to N attempts per trial, keeping the first that passes --verify.")
     run.add_argument("--out", default="evals/results")
@@ -111,7 +113,7 @@ def main() -> None:
     out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
-            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map,
+            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map, "offload": args.offload,
             "system": args.system or "built-in",
             "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
     shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
@@ -119,8 +121,8 @@ def main() -> None:
     policy.set_mode("yolo")  # nobody is there to approve; deny rules still hold
 
     def make_agent(ws: Path, task: EvalTask, trace_path: Path) -> Agent:
-        tools = default_registry(Workspace(ws), shell)
-        config = AgentConfig(system=system, floor=cfg.floor)
+        tools = default_registry(Workspace(ws, max_output=500_000) if args.offload else Workspace(ws), shell)
+        config = AgentConfig(system=system, floor=cfg.floor, offload_chars=args.offload)
         if args.subagents:
             def read_only() -> ToolRegistry:
                 full, reg = default_registry(Workspace(ws)), ToolRegistry()

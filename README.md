@@ -59,6 +59,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Handles every stop reason, runs parallel tool calls, and bounds the number of turns. Tool errors go back to the model as data instead of crashing the loop.
 - Streaming output, client-side input validation, and a retry when a streamed tool call cannot be parsed.
 - Server-side compaction for Claude and client-side compaction for every other provider. History stays append-only.
+- Long tool results can be offloaded (`[context] offload_chars`). The head and the tail stay in the context, and the full output can be paged or searched with `read_output`, at the sensitivity level it was classified at.
 - Repo map (`[repo_map]`): an outline of classes and functions with their signatures, ranked by how often other files refer to them. It uses only the standard library (`ast` for Python, regexes for JS/TS, Go, Rust, Java, Ruby and PHP) and leaves out sensitive paths.
 - `AGENTS.md` project instructions. Nested files are delivered just in time, so the system prompt and the prompt cache stay stable.
 - Stuck detection for repeated identical tool calls.
@@ -390,6 +391,7 @@ src/harness/
   attempts.py         best-of-N in separate workspace copies
   review.py           reviewer agent as a Stop gate
   repomap.py          codebase outline and repo_map tool
+  offload.py          long tool results: head + tail + read_output
   mcp_client.py       MCP servers as tools
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool

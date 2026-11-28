@@ -118,7 +118,8 @@ def main() -> None:
     root.mkdir(parents=True, exist_ok=True)
     trace_path = Path("runs") / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 
-    workspace = Workspace(root)
+    offload = cfg.raw.get("context", {}).get("offload_chars")
+    workspace = Workspace(root, max_output=500_000) if offload else Workspace(root)
     sandbox = "docker" if args.docker else (args.sandbox or cfg.sandbox.get("mode", "none"))
     network = args.network or cfg.sandbox.get("network", False)
     if sandbox == "seatbelt" and not SeatbeltShell.available():
@@ -138,7 +139,8 @@ def main() -> None:
         print(f"mcp: {sum(len(s.tools) for s in mcp.servers.values())} tools from "
               f"{', '.join(mcp.servers) or 'no servers'}")
 
-    config = AgentConfig(floor=floor, risk_assessment=bool(cfg.raw.get("permissions", {}).get("risk_assessment")))
+    config = AgentConfig(floor=floor, risk_assessment=bool(cfg.raw.get("permissions", {}).get("risk_assessment")),
+                         offload_chars=int(offload) if offload else None)
     sink = UsageSink()
     if not args.no_subagents:
         def read_only_tools() -> ToolRegistry:
