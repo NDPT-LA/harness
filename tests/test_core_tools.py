@@ -112,3 +112,16 @@ def test_same_call_with_changing_result_is_not_stuck(tmp_path):
     calls.append(resp("end_turn", text("done")))
     result = Agent(claude(FakeClient(*calls)), reg(tmp_path), AgentConfig(stuck_threshold=2)).run("work")
     assert result.stop_reason == "end_turn"
+
+
+def test_grep_glob_accepts_paths_and_names(tmp_path):
+    (tmp_path / "app" / "net").mkdir(parents=True)
+    (tmp_path / "app" / "net" / "settings.py").write_text("MAX_HTTP_RETRIES = 7\n")
+    (tmp_path / "app" / "cli.py").write_text("MAX_RETRIES_UI = 3\n")
+    r = reg(tmp_path)
+    for g in ["*.py", "settings.py", "app/**/*.py", "app/net/settings.py", "**/*.py", "./app/**/settings.py"]:
+        out = r.run("grep", {"pattern": "MAX_HTTP", "glob": g}, ToolContext()).content
+        assert out == "app/net/settings.py:1: MAX_HTTP_RETRIES = 7", g
+    both = r.run("grep", {"pattern": "MAX_", "glob": "app/**/*.py"}, ToolContext()).content
+    assert "app/cli.py" in both  # ** matches zero directories too
+    assert r.run("grep", {"pattern": "MAX_", "glob": "src/**/*.py"}, ToolContext()).content == "(no matches)"

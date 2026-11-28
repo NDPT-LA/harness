@@ -51,7 +51,10 @@ class EvalTask:
     answer_regex: str | None = None
     expect_stop: list[str] = field(default_factory=lambda: ["end_turn"])
     max_turns: int = 20
-    timeout_s: int = 600
+    # Wall-clock limit. Off by default: wall time depends on the machine (a
+    # laptop that sleeps, battery throttling, a busy GPU), not just the agent.
+    # The agent's budget is max_turns; time is always reported.
+    timeout_s: int | None = None
     tags: list[str] = field(default_factory=list)
     # For validating the task itself: the answer a correct agent would give.
     # (A correct workspace lives in the task's solution/ folder.)
@@ -67,7 +70,7 @@ def load_tasks(root: str | Path, select: list[str] | None = None, tags: list[str
         if unknown:
             raise ValueError(f"{toml}: unknown key(s) {sorted(unknown)}")
         t = EvalTask(toml.parent.name, toml.parent.resolve(), d["prompt"], d.get("check"), d.get("answer_regex"),
-                     d.get("expect_stop", ["end_turn"]), d.get("max_turns", 20), d.get("timeout_s", 600),
+                     d.get("expect_stop", ["end_turn"]), d.get("max_turns", 20), d.get("timeout_s"),
                      d.get("tags", []), d.get("reference_answer", ""))
         if select and t.name not in select:
             continue
@@ -176,7 +179,7 @@ def run_trial(task: EvalTask, trial: int, make_agent: AgentFactory, out_dir: Pat
             level, providers = str(agent.level), []
         seconds = time.time() - start
         passed, reasons, check_out = grade(task, ws, final, stop)
-        if seconds > task.timeout_s:
+        if task.timeout_s is not None and seconds > task.timeout_s:
             passed, reasons = False, reasons + [f"took {seconds:.0f}s > {task.timeout_s}s"]
         return TrialResult(task.name, trial, passed, reasons, stop, turns, calls["n"], calls["err"],
                            usage.input_tokens + usage.cache_read_input_tokens if usage else 0,

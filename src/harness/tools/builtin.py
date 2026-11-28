@@ -216,7 +216,8 @@ class EditFileInput(BaseModel):
 class GrepInput(BaseModel):
     pattern: str = Field(description="Python regular expression to search for.")
     path: str = Field(".", description="File or directory to search, relative to the workspace root.")
-    glob: str | None = Field(None, description="Only search files whose name matches this glob, e.g. '*.py'.")
+    glob: str | None = Field(None, description="Only search files matching this glob, either a file name "
+                                               "('*.py') or a path ('src/**/*.py').")
     ignore_case: bool = False
     max_results: int = Field(100, ge=1, le=1000)
 
@@ -228,6 +229,24 @@ class GlobInput(BaseModel):
 class RunShellInput(BaseModel):
     command: str = Field(description="Shell command, run with the workspace root as cwd.")
     timeout_s: int = Field(60, ge=1, le=600)
+
+
+def _glob_match(rel: str, name: str, pattern: str) -> bool:
+    """Match a file-name glob ('*.py') or a path glob ('app/**/*.py', 'app/net/x.py').
+
+    Models pass both kinds; matching only the name made path globs silently
+    match nothing (found by the eval suite: 'no matches' sent the model on
+    long detours). `**/` may also match zero directories."""
+    pattern = pattern.lstrip("./")
+    if "/" not in pattern:
+        return fnmatch.fnmatch(name, pattern)
+    variants = {pattern}
+    while any("**/" in v for v in variants):
+        variants = {w for v in variants for w in (v.replace("**/", "", 1), v.replace("**/", "*/", 1))} | {
+            v for v in variants if "**/" not in v}
+        if len(variants) > 64:
+            break
+    return any(fnmatch.fnmatch(rel, v) for v in variants | {pattern})
 
 
 def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> ToolRegistry:
@@ -286,7 +305,7 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
         files = [base] if base.is_file() else list(workspace.iter_files(base))
         hits, level, truncated = [], 0, False
         for f in files:
-            if args.glob and not fnmatch.fnmatch(f.name, args.glob):
+            if args.glob and not _glob_match(workspace.rel(f), f.name, args.glob):
                 continue
             try:
                 text = f.read_text()

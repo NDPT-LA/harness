@@ -12,11 +12,12 @@ still apply) and shell commands run in the Seatbelt sandbox when available.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import time
 from pathlib import Path
 
-from harness.agent import Agent, AgentConfig
+from harness.agent import DEFAULT_SYSTEM, Agent, AgentConfig
 from harness.config import load_config
 from harness.dotenv import load_dotenv
 from harness.evals import EvalTask, compare, load_tasks, run_suite, summarize
@@ -26,6 +27,18 @@ from harness.subagents import delegate_tool
 from harness.tools.base import ToolRegistry
 from harness.tools.builtin import LocalShell, SeatbeltShell, Workspace, default_registry
 from harness.trace import Trace
+
+
+def _keep_awake() -> None:
+    """On macOS, stop idle sleep while this process runs (a sleeping laptop
+    stalls a long local-model run for hours)."""
+    import os
+    import shutil
+    import subprocess
+
+    if shutil.which("caffeinate"):
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def main() -> None:
@@ -47,6 +60,7 @@ def main() -> None:
     run.add_argument("--sandbox", choices=["none", "seatbelt"], default="seatbelt" if SeatbeltShell.available() else "none")
     run.add_argument("--subagents", action="store_true", help="Give the agent the delegate tool.")
     run.add_argument("--label", default="", help="Free text saved with the run (e.g. what you changed).")
+    run.add_argument("--system", help="System prompt file to use instead of the built-in one (A/B tests).")
     run.add_argument("--out", default="evals/results")
 
     cmp = sub.add_parser("compare", help="Compare two runs.")
@@ -83,15 +97,18 @@ def main() -> None:
 
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{provider.id}-{provider.model}")
     out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
+    system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
-            "subagents": args.subagents, "label": args.label}
+            "subagents": args.subagents, "label": args.label,
+            "system": args.system or "built-in",
+            "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
     shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     policy.set_mode("yolo")  # nobody is there to approve; deny rules still hold
 
     def make_agent(ws: Path, task: EvalTask, trace_path: Path) -> Agent:
         tools = default_registry(Workspace(ws), shell)
-        config = AgentConfig(floor=cfg.floor)
+        config = AgentConfig(system=system, floor=cfg.floor)
         if args.subagents:
             def read_only() -> ToolRegistry:
                 full, reg = default_registry(Workspace(ws)), ToolRegistry()
@@ -103,6 +120,7 @@ def main() -> None:
                      detector=cfg.detector, trace=Trace(trace_path),
                      instructions=load_instructions(ws, global_dir=None))
 
+    _keep_awake()
     print(f"{len(tasks)} task(s) x {args.trials} trial(s) on {provider.id}:{provider.model} -> {out_dir}")
 
     def report(r) -> None:
