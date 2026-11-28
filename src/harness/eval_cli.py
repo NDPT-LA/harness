@@ -25,6 +25,7 @@ from harness.hooks import HookManager
 from harness.instructions import load_instructions
 from harness.lessons import LessonBook, attach as attach_lessons
 from harness.permissions import PermissionPolicy
+from harness.secretguard import install as install_secret_guard
 from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
 from harness.review import ReviewGate
 from harness.semantic import from_config as semantic_tool
@@ -159,6 +160,7 @@ def main() -> None:
                      help="Add semantic_search (local Ollama embeddings, default bge-m3).")
     run.add_argument("--lessons", metavar="FILE",
                      help="Learn from runs that got stuck or ended with failing gates, and reuse the lessons.")
+    run.add_argument("--no-secret-guard", action="store_true", help="Turn off the secret write guard (on by default).")
     run.add_argument("--attempts", type=int, default=1,
                      help="Best-of-N: up to N attempts per trial, keeping the first that passes --verify.")
     run.add_argument("--out", default="evals/results")
@@ -222,7 +224,7 @@ def main() -> None:
     out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
-            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map, "offload": args.offload, "semantic": args.semantic, "lessons": args.lessons,
+            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map, "offload": args.offload, "semantic": args.semantic, "lessons": args.lessons, "secret_guard": not args.no_secret_guard,
             "system": args.system or "built-in",
             "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
     shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
@@ -242,6 +244,8 @@ def main() -> None:
                 tools.register(delegate_tool(cfg.router, read_only, config, detector=cfg.detector))
             trace = Trace(trace_path)
             hooks = HookManager(cwd=ws)
+            if not args.no_secret_guard:
+                install_secret_guard(hooks, cfg.detector)
             if args.verify:
                 hooks.register("Stop", check_gate(args.verify, ws, shell,
                                                   on_run=lambda code, out: trace.log("verify", exit_code=code,

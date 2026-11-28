@@ -73,6 +73,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 - Permission rules (allow / ask / deny) in TOML, and four modes: `default`, `auto-edit`, `plan`, `yolo`.
 - Chained shell commands are never auto-approved, and deny rules hold in every mode.
+- Secret write guard (on by default). The agent may read a key, token or password but cannot copy it into a file, a shell command or an MCP call. It is told to refer to the secret by name instead. The eval caught a model pasting a real API key from `.env` into SETUP.md.
 - Taint tracking. Once the conversation has read untrusted content (files, command output, MCP results), actions that injected instructions usually aim for (network, deletion, installs, MCP tools) require a human, even in `yolo` mode. The decision is made by the harness, not the model.
 - Optional risk self-assessment (`security_risk`) that the model cannot lower on retry.
 - Sandboxes: macOS Seatbelt or Docker. Both allow no network by default, restrict writes to the workspace and keep `.git` read-only; Seatbelt also blocks reads of credential directories.
@@ -405,6 +406,7 @@ src/harness/
   telemetry.py        OpenTelemetry spans (metadata only)
   replay.py           re-ask one turn of a saved session
   netproxy.py         egress proxy with a host allowlist
+  secretguard.py      blocks copying secrets the agent has read
   mcp_client.py       MCP servers as tools
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool

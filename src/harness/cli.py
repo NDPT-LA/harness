@@ -18,6 +18,7 @@ from harness.verify import from_config as verify_gate
 from harness.instructions import load_instructions
 from harness.lessons import LessonBook, attach as attach_lessons
 from harness.mcp_client import load_mcp
+from harness.secretguard import install as install_secret_guard
 from harness.netproxy import EgressProxy
 from harness.skills import discover_skills, skill_tool, skills_index
 from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
@@ -178,6 +179,8 @@ def main() -> None:
     hooks = HookManager.from_config(cfg.raw.get("hooks", {}), cwd=root.resolve())
     hooks.session_id = session.id
     hooks.on_warning = lambda msg: print(f"\n{DIM}[hook] {msg}{RESET}")
+    if cfg.raw.get("secrets", {}).get("guard", True):
+        install_secret_guard(hooks, cfg.detector)
     checkpointer = None
     if cfg.raw.get("checkpoints", {}).get("enabled", True):
         checkpointer = Checkpointer(root)

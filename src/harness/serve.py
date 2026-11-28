@@ -39,6 +39,7 @@ from harness.dotenv import load_dotenv
 from harness.hooks import HookManager
 from harness.instructions import load_instructions
 from harness.permissions import PermissionPolicy
+from harness.secretguard import install as install_secret_guard
 from harness.tools.builtin import LocalShell, SeatbeltShell, Workspace, default_registry
 from harness.tools.todo import TodoList, install as install_todo, todo_tool
 from harness.trace import Trace
@@ -86,6 +87,8 @@ def build_agent(args) -> Agent:
     shell = SeatbeltShell(network=bool(cfg.sandbox.get("network", False))) if sandbox == "seatbelt" else LocalShell()
     tools = default_registry(Workspace(root), shell)
     hooks = HookManager.from_config(cfg.raw.get("hooks", {}), cwd=root)
+    if cfg.raw.get("secrets", {}).get("guard", True):
+        install_secret_guard(hooks, cfg.detector)
     gate = verify_gate(cfg.raw.get("verify", {}), root, shell)
     if gate:
         hooks.register("Stop", gate, name="verify")

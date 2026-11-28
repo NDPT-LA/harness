@@ -90,6 +90,9 @@ decision = "ask"
 # pattern = "*docker *"
 # decision = "ask"
 
+[secrets]
+guard = true                  # block copying secrets the agent read into files, commands or MCP tools
+
 [checkpoints]
 enabled = true                # snapshot files before edits/commands; /checkpoints, /restore N
 
