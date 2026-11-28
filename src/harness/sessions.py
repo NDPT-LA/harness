@@ -28,16 +28,26 @@ from harness.transcript import Message, message_from_dict, message_to_dict
 
 
 class SessionWriter:
+    """The file is created on the first message, so sessions where nothing
+    happened leave nothing behind."""
+
     def __init__(self, path: Path):
         self.path = path
         self.id = path.stem
         self._lock = threading.Lock()
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+        self._pending_meta: dict[str, Any] | None = None
+
+    def _ensure_file(self) -> None:
+        if not self.path.exists():
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
             os.close(fd)
 
     def _write(self, event: dict[str, Any]) -> None:
+        if self._pending_meta is not None:
+            meta, self._pending_meta = self._pending_meta, None
+            self._write(meta)
+        self._ensure_file()
         line = json.dumps({"ts": time.time(), **event}, ensure_ascii=False, default=str)
         with self._lock, self.path.open("a") as f:
             f.write(line + "\n")
@@ -45,7 +55,7 @@ class SessionWriter:
             os.fsync(f.fileno())  # survive a crash right after the call
 
     def meta(self, **data: Any) -> None:
-        self._write({"type": "meta", **data})
+        self._pending_meta = {"type": "meta", **data}  # written with the first message
 
     def message(self, m: Message) -> None:
         self._write({"type": "message", "message": message_to_dict(m)})

@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -95,6 +94,5 @@ class Checkpointer:
     def hook(self, ev: HookEvent) -> HookResult | None:
         """PreToolUse hook: snapshot before a mutating tool runs."""
         detail = (ev.tool_input or {}).get("path") or (ev.tool_input or {}).get("command", "")
-        stamp = time.strftime("%H:%M:%S")
-        self.snapshot(f"{stamp} before {ev.tool_name} {str(detail)[:80]}")
+        self.snapshot(f"before {ev.tool_name} {str(detail)[:80]}")
         return None

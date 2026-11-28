@@ -107,3 +107,11 @@ def test_no_client_compaction_without_a_window(tmp_path):
     agent.run("one")
     agent.run("two")
     assert len(client.requests) == 2
+
+
+def test_empty_session_leaves_no_file(tmp_path):
+    store = SessionStore(tmp_path / "s")
+    w = store.create(workspace="x")
+    assert not w.path.exists() and store.list() == []
+    w.message(UserMessage("hi"))
+    assert store.load(w.id).meta["workspace"] == "x"
