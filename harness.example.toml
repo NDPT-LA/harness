@@ -100,6 +100,12 @@ enabled = true                # snapshot files before edits/commands; /checkpoin
 # timeout = 300
 # ok_exit_codes = [0, 5]        # 5 = pytest found no tests
 
+# Plan tool (todo_write): a reminder after N tool calls without an update, and
+# one refusal to finish while steps are open.
+[todo]
+enabled = true
+remind_every = 6
+
 # MCP servers: their tools appear as mcp__<server>__<tool> (they need approval;
 # allow them with a permissions rule like tool = "mcp__docs__*").
 # [mcp.servers.github]

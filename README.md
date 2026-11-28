@@ -61,6 +61,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Server-side compaction for Claude and client-side compaction for every other provider. History stays append-only.
 - `AGENTS.md` project instructions. Nested files are delivered just in time, so the system prompt and the prompt cache stay stable.
 - Stuck detection for repeated identical tool calls.
+- A plan tool (`todo_write`). The open steps are re-shown just in time after several tool calls, and the agent is refused once if it tries to finish with steps still open.
 - Best of N (`/best N <task>`, `harness-eval run --attempts N`): independent attempts in separate copies of the workspace. The first one that passes the checks is kept. This turns a model that sometimes succeeds into one that usually does.
 - Test gate: when the agent has changed files, a check command (e.g. `pytest`) runs in the sandbox before it may finish. On failure, the output goes back to the model and it keeps working. Unlike an instruction in the system prompt, the model cannot skip it.
 
@@ -378,7 +379,7 @@ src/harness/
   sensitivity.py      levels and detector
   config.py           harness.toml loader and provider presets
   permissions.py      rules, modes, risk-based approval
-  tools/              base.py (Tool, ToolRegistry) · builtin.py (file, search, shell, sandboxes) · memory.py
+  tools/              base.py (Tool, ToolRegistry) · builtin.py (file, search, shell, sandboxes) · memory.py · todo.py
   instructions.py     AGENTS.md loading
   sessions.py         session log and resume
   checkpoints.py      shadow-git snapshots and restore

@@ -27,6 +27,7 @@ from harness.permissions import PermissionPolicy
 from harness.subagents import delegate_tool
 from harness.tools.base import ToolRegistry
 from harness.tools.builtin import LocalShell, SeatbeltShell, Workspace, default_registry
+from harness.tools.todo import TodoList, install as install_todo, todo_tool
 from harness.trace import Trace
 from harness.verify import check_gate
 
@@ -65,6 +66,7 @@ def main() -> None:
     run.add_argument("--system", help="System prompt file to use instead of the built-in one (A/B tests).")
     run.add_argument("--verify", metavar="CMD",
                      help='Test gate: run CMD before the agent may finish (e.g. "python -m pytest -q").')
+    run.add_argument("--todo", action="store_true", help="Give the agent the todo_write plan tool and its gate.")
     run.add_argument("--attempts", type=int, default=1,
                      help="Best-of-N: up to N attempts per trial, keeping the first that passes --verify.")
     run.add_argument("--out", default="evals/results")
@@ -105,7 +107,7 @@ def main() -> None:
     out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
-            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts,
+            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo,
             "system": args.system or "built-in",
             "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
     shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
@@ -129,6 +131,10 @@ def main() -> None:
                                               on_run=lambda code, out: trace.log("verify", exit_code=code,
                                                                                  output=out[-2000:])),
                            name="verify")
+        if args.todo:
+            todo = TodoList()
+            tools.register(todo_tool(todo))
+            install_todo(hooks, todo)
         return Agent(cfg.router, tools, config, approver=policy.approver(lambda *a, **k: True),
                      detector=cfg.detector, trace=trace, hooks=hooks,
                      instructions=load_instructions(ws, global_dir=None))

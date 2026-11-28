@@ -25,6 +25,7 @@ from harness.subagents import UsageSink, delegate_tool
 from harness.tools.base import ToolRegistry
 from harness.tools.builtin import DockerShell, LocalShell, SeatbeltShell, Workspace, default_registry
 from harness.tools.memory import MemoryStore, memory_tool
+from harness.tools.todo import TodoList, install as install_todo, todo_tool
 from harness.trace import Trace
 
 DIM, BOLD, RESET = "\033[2m", "\033[1m", "\033[0m"
@@ -166,6 +167,10 @@ def main() -> None:
         raise SystemExit(f"config error: {exc}")
     if gate:
         hooks.register("Stop", gate, name="verify")
+    if cfg.raw.get("todo", {}).get("enabled", True):
+        todo = TodoList()
+        tools.register(todo_tool(todo))
+        install_todo(hooks, todo, int(cfg.raw.get("todo", {}).get("remind_every", 6)))
 
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     if args.mode or args.yolo:
