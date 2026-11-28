@@ -17,6 +17,7 @@ from harness.hooks import HookManager
 from harness.verify import from_config as verify_gate
 from harness.instructions import load_instructions
 from harness.mcp_client import load_mcp
+from harness.netproxy import EgressProxy
 from harness.skills import discover_skills, skill_tool, skills_index
 from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
 from harness.review import ReviewGate
@@ -133,7 +134,15 @@ def main() -> None:
     network = args.network or cfg.sandbox.get("network", False)
     if sandbox == "seatbelt" and not SeatbeltShell.available():
         raise SystemExit("seatbelt sandbox needs macOS (/usr/bin/sandbox-exec)")
-    shell = {"none": LocalShell(), "seatbelt": SeatbeltShell(network=network),
+    allow_hosts = cfg.sandbox.get("allow_hosts") or []
+    proxy = None
+    if allow_hosts:
+        if sandbox != "seatbelt":
+            raise SystemExit("[sandbox] allow_hosts needs mode = \"seatbelt\" (it is what forces traffic "
+                             "through the proxy)")
+        proxy = EgressProxy(list(allow_hosts), on_connect=lambda e: None if e.allowed else print(
+            f"\n{BOLD}[network] blocked {e.host}:{e.port} (not in allow_hosts){RESET}")).start()
+    shell = {"none": LocalShell(), "seatbelt": SeatbeltShell(network=network, proxy=proxy),
              "docker": DockerShell(network=network)}[sandbox]
     tools = default_registry(workspace, shell)
     if args.memory_dir:
@@ -233,7 +242,8 @@ def main() -> None:
         agent.restore(resumed)
     providers = ", ".join(f"{p.id}:{p.model}({p.clearance})" for p in cfg.router.providers)
     print(f"providers: {providers}  default: {cfg.router.default_provider.id}  floor: {floor}")
-    print(f"workspace: {root.resolve()}  sandbox: {sandbox}{' +network' if network else ''}  trace: {trace_path}")
+    net_s = f" +hosts({', '.join(allow_hosts)})" if proxy else (" +network" if network else "")
+    print(f"workspace: {root.resolve()}  sandbox: {sandbox}{net_s}  trace: {trace_path}")
     print(f"session: {session.id}" + (f" (resumed, {len(agent.transcript)} messages, level={agent.level})"
                                        if resumed else "") + f"   resume later with --resume {session.id}")
     if agent.system != config.system:

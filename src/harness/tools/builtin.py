@@ -6,7 +6,7 @@ import fnmatch
 import re
 import subprocess
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -172,6 +172,10 @@ DENY_NETWORK = """
 (allow network* (local unix-socket) (remote unix-socket))
 """
 
+PROXY_ONLY_NETWORK = DENY_NETWORK + """; ...and the harness's egress proxy, which enforces the host allowlist.
+(allow network-outbound (remote ip "localhost:%PROXY_PORT%"))
+"""
+
 
 class SeatbeltShell:
     """macOS sandbox via `sandbox-exec` (the mechanism Codex CLI and Gemini CLI
@@ -180,15 +184,26 @@ class SeatbeltShell:
     `.git` read-only, credential directories unreadable, no network by default.
     """
 
-    def __init__(self, network: bool = False):
+    def __init__(self, network: bool = False, proxy: Any = None):
+        """`proxy`: a harness.netproxy.EgressProxy; network then goes only
+        through it (host allowlist), whatever `network` says."""
         self.network = network
+        self.proxy = proxy
 
     @staticmethod
     def available() -> bool:
         return Path("/usr/bin/sandbox-exec").exists()
 
+    @property
+    def extra_env(self) -> dict[str, str]:
+        return self.proxy.env() if self.proxy else {}
+
     def profile(self) -> str:
-        return SEATBELT_PROFILE.replace("%NETWORK%", "" if self.network else DENY_NETWORK)
+        if self.proxy:
+            net = PROXY_ONLY_NETWORK.replace("%PROXY_PORT%", str(int(self.proxy.port)))
+        else:
+            net = "" if self.network else DENY_NETWORK
+        return SEATBELT_PROFILE.replace("%NETWORK%", net)
 
     def argv(self, command: str, root: Path) -> list[str]:
         return [
@@ -356,7 +371,7 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
             proc = subprocess.run(
                 shell.argv(args.command, workspace.root),
                 cwd=workspace.root,
-                env=scrubbed_env(),
+                env={**scrubbed_env(), **getattr(shell, "extra_env", {})},
                 capture_output=True,
                 text=True,
                 timeout=args.timeout_s,

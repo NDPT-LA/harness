@@ -57,6 +57,8 @@ allow = ["mycompany-test.local"]   # substrings that never count as sensitive
 [sandbox]
 mode = "seatbelt"             # none | seatbelt (macOS) | docker
 network = false               # allow network inside the sandbox
+# Or: network only to these hosts, through the harness's egress proxy (seatbelt).
+# allow_hosts = ["pypi.org", "files.pythonhosted.org", "github.com", "*.githubusercontent.com"]
 
 [permissions]
 mode = "default"              # default | auto-edit | plan | yolo  (switch live with /mode)

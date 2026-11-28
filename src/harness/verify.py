@@ -34,7 +34,7 @@ def run_check(command: str, root: str | Path, shell: ShellRunner | None = None,
     shell = shell or LocalShell()
     try:
         proc = subprocess.run(shell.argv(command, root), cwd=root,
-                              env={**scrubbed_env(), "PYTHONDONTWRITEBYTECODE": "1"},
+                              env={**scrubbed_env(), **getattr(shell, "extra_env", {}), "PYTHONDONTWRITEBYTECODE": "1"},
                               capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return -1, f"`{command}` timed out after {timeout}s."
