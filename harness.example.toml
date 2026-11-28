@@ -119,6 +119,13 @@ enabled = true                # snapshot files before edits/commands; /checkpoin
 enabled = false
 budget = 6000                 # characters
 
+# Semantic search over the workspace with LOCAL embeddings (Ollama). A
+# non-local base_url needs allow_remote = true: it would receive every file.
+[semantic_search]
+enabled = false
+model = "bge-m3"              # multilingual; `ollama pull bge-m3`
+# base_url = "http://localhost:11434"
+
 # Review gate: a fresh reviewer agent (read-only tools) reads the request and
 # the diff before the agent may finish; REVISE sends the problems back, once per task.
 [review]

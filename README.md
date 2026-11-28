@@ -61,6 +61,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Server-side compaction for Claude and client-side compaction for every other provider. History stays append-only.
 - Long tool results can be offloaded (`[context] offload_chars`). The head and the tail stay in the context, and the full output can be paged or searched with `read_output`, at the sensitivity level it was classified at.
 - Repo map (`[repo_map]`): an outline of classes and functions with their signatures, ranked by how often other files refer to them. It uses only the standard library (`ast` for Python, regexes for JS/TS, Go, Rust, Java, Ruby and PHP) and leaves out sensitive paths.
+- Semantic search (`[semantic_search]`) with local embeddings through Ollama (default `bge-m3`, which is multilingual). Python files are chunked by definition, the index is incremental and stores vectors only. A remote embedding server must be allowed explicitly.
 - `AGENTS.md` project instructions. Nested files are delivered just in time, so the system prompt and the prompt cache stay stable.
 - Stuck detection for repeated identical tool calls.
 - A plan tool (`todo_write`). The open steps are re-shown just in time after several tool calls, and the agent is refused once if it tries to finish with steps still open.
@@ -393,6 +394,7 @@ src/harness/
   review.py           reviewer agent as a Stop gate
   repomap.py          codebase outline and repo_map tool
   offload.py          long tool results: head + tail + read_output
+  semantic.py         local-embedding semantic search
   mcp_client.py       MCP servers as tools
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool

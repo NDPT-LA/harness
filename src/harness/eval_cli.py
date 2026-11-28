@@ -26,6 +26,7 @@ from harness.instructions import load_instructions
 from harness.permissions import PermissionPolicy
 from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
 from harness.review import ReviewGate
+from harness.semantic import from_config as semantic_tool
 from harness.subagents import delegate_tool
 from harness.tools.base import ToolRegistry
 from harness.tools.builtin import LocalShell, SeatbeltShell, Workspace, default_registry
@@ -81,6 +82,8 @@ def main() -> None:
     run.add_argument("--repo-map", action="store_true", help="Put a repo map in the system prompt and add the repo_map tool.")
     run.add_argument("--offload", type=int, metavar="CHARS",
                      help="Keep head+tail of tool results over CHARS; the rest via read_output.")
+    run.add_argument("--semantic", metavar="MODEL", nargs="?", const="bge-m3",
+                     help="Add semantic_search (local Ollama embeddings, default bge-m3).")
     run.add_argument("--attempts", type=int, default=1,
                      help="Best-of-N: up to N attempts per trial, keeping the first that passes --verify.")
     run.add_argument("--out", default="evals/results")
@@ -121,7 +124,7 @@ def main() -> None:
     out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
-            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map, "offload": args.offload,
+            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map, "offload": args.offload, "semantic": args.semantic,
             "system": args.system or "built-in",
             "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
     shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
@@ -154,6 +157,8 @@ def main() -> None:
             review = ReviewGate(cfg.router, ws, cfg.detector, str(trace_path.with_suffix("")) + "-review.jsonl",
                                 on_verdict=lambda ok, v: trace.log("review", approved=ok, verdict=v[:2000]))
             review.install(hooks)
+        if args.semantic:
+            tools.register(semantic_tool({"enabled": True, "model": args.semantic}, Workspace(ws)))
         extra = []
         if args.repo_map:
             tools.register(repo_map_tool(Workspace(ws)))

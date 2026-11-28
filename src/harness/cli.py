@@ -20,6 +20,7 @@ from harness.mcp_client import load_mcp
 from harness.skills import discover_skills, skill_tool, skills_index
 from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
 from harness.review import ReviewGate
+from harness.semantic import from_config as semantic_tool
 from harness.sessions import SessionStore
 from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
@@ -175,6 +176,12 @@ def main() -> None:
         raise SystemExit(f"config error: {exc}")
     if gate:
         hooks.register("Stop", gate, name="verify")
+    try:
+        sem = semantic_tool(cfg.raw.get("semantic_search", {}), workspace)
+    except ValueError as exc:
+        raise SystemExit(f"config error: {exc}")
+    if sem:
+        tools.register(sem)
     repo_map_block = []
     if cfg.raw.get("repo_map", {}).get("enabled", False):
         tools.register(repo_map_tool(workspace))
