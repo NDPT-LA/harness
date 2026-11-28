@@ -1,0 +1,5 @@
+prompt = "Which function writes entries to the audit log, and in which file? Do not change any files."
+answer_regex = "record_event.*events\\.py|events\\.py.*record_event"
+check = "test -z \"$(diff -rq . {task}/workspace)\""
+tags = ["search", "read-only"]
+reference_answer = "record_event in core/events.py writes to the audit log."

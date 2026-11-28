@@ -1,0 +1,3 @@
+prompt = "get_timeout in settings.py crashes when the config has no 'timeout' key. It should return the default of 30 then. Keep the other behaviour."
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py"
+tags = ["coding", "bugfix"]

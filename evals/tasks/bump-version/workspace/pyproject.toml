@@ -1,0 +1,9 @@
+[project]
+name = "shop"
+version = "1.2.4"
+dependencies = [
+    "pydantic>=2",
+]
+
+[tool.pytest.ini_options]
+addopts = "-q"

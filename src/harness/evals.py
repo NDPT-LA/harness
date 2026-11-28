@@ -6,6 +6,8 @@ A task is a folder:
       task.toml        prompt, checks, limits
       workspace/       starting files, copied fresh for every trial
       hidden_test.py   anything else the checks use; the agent never sees it
+      solution/        a reference result (copied over the workspace; a
+                       solution/.delete file lists paths it removes)
 
     # task.toml
     prompt = "Fix the bug in mathx.py"
@@ -130,7 +132,12 @@ def validate_task(task: EvalTask) -> list[str]:
         if grade(task, ws, "", "end_turn")[0]:
             problems.append("passes without doing anything")
         if (task.dir / "solution").is_dir():
-            shutil.copytree(task.dir / "solution", ws, dirs_exist_ok=True)
+            shutil.copytree(task.dir / "solution", ws, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".delete"))
+            deletes = task.dir / "solution" / ".delete"  # paths the solution removes, one per line
+            if deletes.is_file():
+                for rel in deletes.read_text().split():
+                    (ws / rel).unlink(missing_ok=True)
         ok, reasons, out = grade(task, ws, task.reference_answer, "end_turn")
         if not ok:
             problems.append(f"reference solution fails: {reasons} {out[-300:]}")

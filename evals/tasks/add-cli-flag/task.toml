@@ -1,0 +1,3 @@
+prompt = "Add a --json flag to report.py: when given, print the totals as a JSON object instead of the text lines. Keep the default output unchanged."
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py"
+tags = ["coding", "feature"]

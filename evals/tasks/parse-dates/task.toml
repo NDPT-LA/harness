@@ -1,0 +1,3 @@
+prompt = "parse_date in dates.py only accepts YYYY-MM-DD. Make it also accept DD/MM/YYYY (Vietnamese order), and keep raising ValueError for anything else."
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py"
+tags = ["coding", "feature"]

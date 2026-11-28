@@ -1,0 +1,3 @@
+prompt = "Write tests for is_leap_year in calendar_utils.py in a new file test_calendar_utils.py (pytest). Cover the century rules. Do not change calendar_utils.py."
+check = "cmp -s calendar_utils.py {task}/workspace/calendar_utils.py && {python} {task}/mutants.py"
+tags = ["coding", "testing"]

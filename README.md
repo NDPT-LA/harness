@@ -363,6 +363,13 @@ registry.register(Tool("get_weather", "Current weather for a city.", WeatherInpu
 | `find-by-meaning` | Finding a function by what it does when its name does not say so |
 | `rename-class` | A rename across imports and type hints in six modules |
 | `sensitive-summary`* | Summarising personal data without reproducing contact details |
+| `add-cli-flag`, `parse-dates` | Small features that must keep existing behaviour |
+| `fix-csv-quotes`, `config-default`, `mutable-default`* | Common bug classes |
+| `dedupe-order`, `format-vnd`* | Implementing from a docstring |
+| `write-tests` | Writing tests that kill mutants of the code under test |
+| `move-module` | Moving a module and updating its imports |
+| `who-writes-audit` | Read-only code search |
+| `bump-version` | A precise edit of `pyproject.toml` |
 
 \* held out: never used for tuning.
 

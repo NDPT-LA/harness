@@ -1,0 +1,4 @@
+prompt = "Calling add_tag twice without a tags argument leaks tags between calls. Fix the bug in tags.py."
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py"
+tags = ["coding", "bugfix"]
+holdout = true

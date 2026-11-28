@@ -1,0 +1,3 @@
+prompt = "Rename the module app/utils.py to app/helpers.py and update every import. Behaviour must not change."
+check = "test ! -e app/utils.py && {python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py && ! grep -rn 'utils' app --include=*.py"
+tags = ["coding", "refactor"]

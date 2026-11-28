@@ -1,0 +1,4 @@
+prompt = "Implement format_vnd in money.py as its docstring describes."
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py"
+tags = ["coding", "implement"]
+holdout = true
