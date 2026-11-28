@@ -138,6 +138,12 @@ max_turns = 12
 enabled = true
 remind_every = 6
 
+# OpenTelemetry (uv sync --extra otel): one span per task, model request and
+# tool call, GenAI semantic conventions. Metadata only, never content.
+# [telemetry]
+# otlp_endpoint = "http://localhost:4318"
+# service_name = "harness"
+
 # MCP servers: their tools appear as mcp__<server>__<tool> (they need approval;
 # allow them with a permissions rule like tool = "mcp__docs__*").
 # [mcp.servers.github]

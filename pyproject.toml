@@ -26,6 +26,10 @@ dependencies = [
     "pydantic>=2.7",
 ]
 
+[project.optional-dependencies]
+# OpenTelemetry export ([telemetry] otlp_endpoint); spans are no-ops without it.
+otel = ["opentelemetry-sdk>=1.30", "opentelemetry-exporter-otlp-proto-http>=1.30"]
+
 [project.urls]
 Homepage = "https://github.com/NDPT-LA/harness"
 Repository = "https://github.com/NDPT-LA/harness"

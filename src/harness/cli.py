@@ -29,6 +29,7 @@ from harness.tools.base import ToolRegistry
 from harness.tools.builtin import DockerShell, LocalShell, SeatbeltShell, Workspace, default_registry
 from harness.tools.memory import MemoryStore, memory_tool
 from harness.tools.todo import TodoList, install as install_todo, todo_tool
+from harness.telemetry import setup as telemetry_setup
 from harness.trace import Trace
 
 DIM, BOLD, RESET = "\033[2m", "\033[1m", "\033[0m"
@@ -118,6 +119,9 @@ def main() -> None:
         cfg.router.get(args.provider)  # KeyError for an unknown id
         cfg.router.default = args.provider
     floor = Level.parse(args.level) if args.level else cfg.floor
+    status = telemetry_setup(cfg.raw.get("telemetry", {}))
+    if status:
+        print(status)
 
     root = Path(args.workspace or (resumed.meta.get("workspace") if resumed else None) or "./sandbox")
     root.mkdir(parents=True, exist_ok=True)

@@ -88,6 +88,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 ### Operations
 
+- OpenTelemetry spans (`[telemetry]`, extra `otel`) for tasks, model requests and tool calls, using the GenAI semantic conventions. They carry metadata only (model, tokens, tool names, sensitivity level) and never content.
 - Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
 - An evaluation suite graded by code, with hidden tests, reference solutions and run-to-run comparison.
 
@@ -395,6 +396,7 @@ src/harness/
   repomap.py          codebase outline and repo_map tool
   offload.py          long tool results: head + tail + read_output
   semantic.py         local-embedding semantic search
+  telemetry.py        OpenTelemetry spans (metadata only)
   mcp_client.py       MCP servers as tools
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool

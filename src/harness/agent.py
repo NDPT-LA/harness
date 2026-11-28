@@ -23,12 +23,14 @@ Invariants:
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
+from harness import telemetry
 from harness.hooks import HookManager
 from harness.instructions import InstructionFile, render_instructions
 from harness.providers.base import Provider
@@ -358,7 +360,11 @@ class Agent:
                           path_level=lambda p: int(self.detector.classify("", p)[0]))
 
         def execute(call: Any) -> None:
-            out = self.tools.run(call.name, args_of[call.id], ctx)
+            with telemetry.span(f"execute_tool {call.name}", {
+                    "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": call.name,
+                    "gen_ai.tool.call.id": call.id}) as sp:
+                out = self.tools.run(call.name, args_of[call.id], ctx)
+                sp.set_attribute("harness.tool.is_error", out.is_error)
             outcomes[call.id] = (out.content, out.is_error, out.level)
 
         parallel = [c for c in approved if getattr(self.tools.get(c.name), "parallel_safe", False)]
@@ -366,8 +372,10 @@ class Agent:
             if call not in parallel:
                 execute(call)
         if len(parallel) > 1:
+            # Each worker runs in a copy of this context, so its span nests under the agent's.
+            contexts = {c.id: contextvars.copy_context() for c in parallel}
             with ThreadPoolExecutor(max_workers=min(8, len(parallel))) as pool:
-                list(pool.map(execute, parallel))
+                list(pool.map(lambda c: contexts[c.id].run(execute, c), parallel))
         elif parallel:
             execute(parallel[0])
 
@@ -437,6 +445,19 @@ class Agent:
     # -- the loop ----------------------------------------------------------
     def run(self, task: str) -> RunResult:
         """Run one user task to completion. Call again to continue the conversation."""
+        with telemetry.span("invoke_agent harness", {"gen_ai.operation.name": "invoke_agent",
+                                                     "gen_ai.agent.name": "harness"}) as sp:
+            r = self._run(task)
+            u = r.usage
+            sp.set_attributes({"harness.stop_reason": r.stop_reason, "harness.turns": r.turns,
+                               "harness.level": str(r.level), "harness.providers": ",".join(r.providers_used),
+                               "gen_ai.usage.input_tokens": u.input_tokens + u.cache_read_input_tokens,
+                               "gen_ai.usage.output_tokens": u.output_tokens})
+            if r.cost_usd is not None:
+                sp.set_attribute("harness.cost_usd", r.cost_usd)
+            return r
+
+    def _run(self, task: str) -> RunResult:
         if self.pending_notes:
             task = "\n".join(f"[Note: {n}]" for n in self.pending_notes) + "\n\n" + task
             self.pending_notes = []
@@ -478,7 +499,14 @@ class Agent:
                 cost += c or 0.0
 
             tools = self._provider_tools()
-            turn = provider.complete(self.system, tools, self.transcript, self.on_delta)
+            with telemetry.span(f"chat {provider.model}", {
+                    "gen_ai.operation.name": "chat", "gen_ai.provider.name": provider.id,
+                    "gen_ai.request.model": provider.model, "harness.level": str(self.level)}) as sp:
+                turn = provider.complete(self.system, tools, self.transcript, self.on_delta)
+                sp.set_attributes({"gen_ai.usage.input_tokens": turn.usage.input_tokens,
+                                   "gen_ai.usage.output_tokens": turn.usage.output_tokens,
+                                   "gen_ai.response.finish_reasons": [turn.stop],
+                                   "harness.tool_calls": len(turn.tool_calls)})
             usage.add(turn.usage)
             u = turn.usage
             self._last_prompt_tokens = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
