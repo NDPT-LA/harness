@@ -144,3 +144,9 @@ def test_ripgrep_and_python_scan_agree(tmp_path, monkeypatch):
     monkeypatch.setattr(builtin, "_rg_binary", lambda: None)
     slow = reg.run("grep", {"pattern": r"get_usr(?=\()", "glob": "*.py"}).content
     assert fast == slow == "src/a.py:1: def get_usr(x):"
+    monkeypatch.undo()
+    for g in ("src/**/*.py", "**/*.py", "src/*.py", "*.txt"):
+        fast = reg.run("grep", {"pattern": "get_usr", "glob": g}).content
+        monkeypatch.setattr(builtin, "_rg_binary", lambda: None)
+        assert reg.run("grep", {"pattern": "get_usr", "glob": g}).content == fast, g
+        monkeypatch.undo()

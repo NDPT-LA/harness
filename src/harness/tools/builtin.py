@@ -174,14 +174,15 @@ def _ripgrep(workspace: "Workspace", base: Path, args: Any) -> tuple[list[str], 
         cmd.append("--ignore-case")
     for d in SKIP_DIRS:
         cmd += ["--glob", f"!**/{d}/**"]
-    if args.glob:
-        cmd += ["--glob", args.glob if "/" in args.glob else f"**/{args.glob}"]
-    cmd += ["--pcre2", "-e", args.pattern, "--", str(base)]
+    if args.glob and "/" not in args.glob:
+        cmd += ["--glob", args.glob]  # a name glob narrows rg's walk; path globs are applied below
+    cmd += ["--pcre2", "-e", args.pattern, "--", workspace.rel(base)]
+    run = dict(capture_output=True, text=True, errors="replace", timeout=60, cwd=workspace.root)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60)
+        proc = subprocess.run(cmd, **run)
         if proc.returncode == 2 and "pcre2" in proc.stderr.lower():  # rg built without PCRE2
             cmd.remove("--pcre2")
-            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60)
+            proc = subprocess.run(cmd, **run)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode not in (0, 1):
@@ -196,8 +197,11 @@ def _ripgrep(workspace: "Workspace", base: Path, args: Any) -> tuple[list[str], 
     for line in sorted(proc.stdout.splitlines(), key=order):
         path, _, rest = line.partition(":")
         try:
-            rel = workspace.rel(Path(path).resolve())
+            full = (workspace.root / path).resolve()
+            rel = workspace.rel(full)
         except ValueError:
+            continue
+        if args.glob and not _glob_match(rel, full.name, args.glob):
             continue
         if len(hits) >= args.max_results:
             truncated = True
