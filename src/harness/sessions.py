@@ -60,8 +60,9 @@ class SessionWriter:
     def message(self, m: Message) -> None:
         self._write({"type": "message", "message": message_to_dict(m)})
 
-    def level(self, level: Level, reason: str) -> None:
-        self._write({"type": "level", "level": int(level), "reason": reason})
+    def level(self, level: Level, reason: str, residual: Level | None = None) -> None:
+        self._write({"type": "level", "level": int(level), "reason": reason,
+                     "residual": int(level if residual is None else residual)})
 
 
 @dataclass
@@ -71,6 +72,7 @@ class SessionData:
     transcript: list[Message]
     level: Level
     level_reason: str
+    residual: Level = Level.PUBLIC  # the part of the level masking cannot remove
 
 
 @dataclass
@@ -110,7 +112,7 @@ class SessionStore:
         path = self.path(session_id)
         meta: dict[str, Any] = {}
         transcript: list[Message] = []
-        level, reason = Level.PUBLIC, "resumed"
+        level, reason, residual = Level.PUBLIC, "resumed", Level.PUBLIC
         for line in path.read_text().splitlines():
             if not line.strip():
                 continue
@@ -124,9 +126,12 @@ class SessionStore:
                 m = message_from_dict(ev["message"])
                 transcript.append(m)
                 level = max(level, m.level)
-            elif ev["type"] == "level" and ev["level"] >= level:
-                level, reason = Level(ev["level"]), ev.get("reason", reason)
-        return SessionData(path.stem, meta, transcript, level, reason)
+            elif ev["type"] == "level":
+                if ev["level"] >= level:
+                    level, reason = Level(ev["level"]), ev.get("reason", reason)
+                # Older logs have no residual: assume nothing can be masked.
+                residual = max(residual, Level(ev.get("residual", ev["level"])))
+        return SessionData(path.stem, meta, transcript, level, reason, residual)
 
     def writer_for(self, session_id: str) -> SessionWriter:
         return SessionWriter(self.path(session_id))

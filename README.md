@@ -46,6 +46,13 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Four sensitivity levels (`public` < `internal` < `confidential` < `restricted`). Levels are detected from file paths, content (credentials, personal data), a session floor and levels declared by tools.
 - Per-request routing to a provider whose clearance covers the conversation. A session that no provider is cleared for is blocked; nothing is sent.
 - Levels propagate through sub-agent reports, memory files, MCP results, `AGENTS.md`, compaction summaries and resumed sessions.
+- Optional redaction: a cloud provider can take personal data in masked form (`<EMAIL_1>`, `<VN_PHONE_1>`). Values are restored before tools run and before the user sees the answer.
+- Shell commands never inherit the harness's own secrets (API keys, tokens, connection strings).
+
+### Routing for cost and quality
+
+- Among the providers cleared for the data, the `cost` strategy picks the cheapest one whose quality score (for example its eval pass rate) meets the requirement.
+- When the agent struggles (repeated failing tool calls, stuck detection), it escalates to a better provider for the rest of the session.
 
 ### Agent loop and context
 
@@ -156,6 +163,37 @@ task: "refactor app.py"               level=public       ->  cloud  (clearance: 
 - **Propagation.** A sub-agent's report carries the level of what the sub-agent read, even when it paraphrases it. Memory files keep the level they were written at. Compaction summaries inherit the conversation's level.
 
 Content scanning cannot catch paraphrased secrets. Use path rules and session floors as the primary control, and treat scanning as a safety net.
+
+### Redaction
+
+A provider with `redact = true` can receive a conversation above its clearance, with the detected values masked:
+
+```text
+tool result:   Nguyen Van An,an.nguyen@gmail.com,0912345678
+sent:          Nguyen Van An,<EMAIL_1>,<VN_PHONE_1>
+model calls:   write_file(content="- Nguyen Van An (<EMAIL_1>, <VN_PHONE_1>)")
+executed:      write_file(content="- Nguyen Van An (an.nguyen@gmail.com, 0912345678)")
+```
+
+- Placeholders are stable for the session, so the model can still tell values apart and the prompt cache keeps hitting.
+- Only what the detector finds can be masked. The agent tracks a separate *residual* level: sensitivity from file paths, session floors, levels declared by tools and sub-agent reports. A redacting provider is used only if its clearance covers that residual level.
+- By default, redaction covers conversations up to `confidential` (personal data). Credentials come in too many formats to mask reliably, so `restricted` conversations need `redact_max = "restricted"` as an explicit opt-in.
+
+### Cost-aware routing
+
+```toml
+[routing]
+strategy = "cost"        # cheapest cleared provider that is good enough
+min_quality = 0.6        # required quality at the start of a session
+escalate = true          # require a better provider when the agent struggles
+
+[providers.local]
+quality = 0.55           # e.g. its pass rate on the eval suite
+[providers.claude]
+quality = 0.95
+```
+
+Data protection always comes first: cost only decides among providers already cleared for the conversation. Escalation never lowers the required quality within a session. A provider without known prices sorts after the priced ones.
 
 ---
 
@@ -311,6 +349,8 @@ Verified end to end: with Gemini as the cloud provider and `qwen3:4b` as the loc
 
 - **Layered defences.** Sandboxing, permission rules, human approval and sensitivity routing each cover gaps in the others. None of them is sufficient on its own.
 - **Model self-reports are untrusted.** Risk ratings can only turn a would-be prompt into an automatic approval. They never override a deny rule or the chained-command check, and a model cannot lower its rating for a call it already made.
+- **Redaction is pattern-based.** It removes what the detector finds and nothing else, which is why residual levels exist and why credentials are excluded by default.
+- **Shell environment is scrubbed.** Variables whose names look like credentials are removed before any command runs, so `env` or a malicious script cannot read the harness's keys. Secrets with innocuous names are not detected; keep them out of the harness's environment.
 - **Imperfect detection.** Pattern-based content detection misses paraphrased or unusual secrets. Configure path rules and session floors for data you know is sensitive.
 - **Seatbelt vs. Docker.** Seatbelt is lighter than Docker but isolates less: most of the file system stays readable apart from the blocked credential locations. Use `--sandbox docker` for untrusted code.
 - **Local files contain your data.** Session logs, memory and checkpoints are stored under `.harness/` with owner-only permissions and hold conversation content. Keep that directory out of version control (it is gitignored by default).
@@ -326,7 +366,8 @@ src/harness/
   transcript.py       neutral message types, compaction view, serialization
   providers/          anthropic.py · openai_compat.py · base.py (Provider protocol)
   text_tools.py       tool calling for models without native support
-  router.py           provider selection by clearance
+  router.py           provider selection: clearance first, then preference or cost/quality
+  redaction.py        masking and rehydration for less-cleared providers
   sensitivity.py      levels and detector
   config.py           harness.toml loader and provider presets
   permissions.py      rules, modes, risk-based approval

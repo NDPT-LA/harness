@@ -75,6 +75,27 @@ class Workspace:
                 yield p
 
 
+_SECRET_ENV = re.compile(r"(?i)(KEY|TOKEN|SECRET|PASSW|PWD|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE|_DSN|DATABASE_URL"
+                         r"|CONNECTION_STRING)")
+_SAFE_ENV = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ",
+             "PWD", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "UV_CACHE_DIR", "XDG_CACHE_HOME",
+             "GOPATH", "CARGO_HOME", "RUSTUP_HOME", "NVM_DIR", "JAVA_HOME"}
+
+
+def scrubbed_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment shell commands get: never the harness's own secrets.
+
+    Commands inherit nothing that looks like a credential (API keys loaded from
+    .env, tokens, passwords, connection strings), so `env` or a malicious
+    script cannot read them. Like Codex, which rebuilds the environment from
+    an allowlist. Names outside the safe list are kept unless they look secret.
+    """
+    import os
+
+    src = os.environ if environ is None else environ
+    return {k: v for k, v in src.items() if k in _SAFE_ENV or not _SECRET_ENV.search(k)}
+
+
 class ShellRunner(Protocol):
     def argv(self, command: str, root: Path) -> list[str]: ...
 
@@ -309,6 +330,7 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
             proc = subprocess.run(
                 shell.argv(args.command, workspace.root),
                 cwd=workspace.root,
+                env=scrubbed_env(),
                 capture_output=True,
                 text=True,
                 timeout=args.timeout_s,

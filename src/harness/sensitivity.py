@@ -63,7 +63,9 @@ def _luhn_ok(match: str) -> bool:
 
 DEFAULT_CONTENT_RULES: list[ContentRule] = [
     # Credentials -> restricted
-    ContentRule("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), Level.RESTRICTED),
+    # The whole key block (to the END line, or the end of the text), so redaction removes the key itself.
+    ContentRule("private_key", re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), Level.RESTRICTED),
     ContentRule("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), Level.RESTRICTED),
     ContentRule("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}"), Level.RESTRICTED),
     ContentRule("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}"), Level.RESTRICTED),
@@ -76,7 +78,7 @@ DEFAULT_CONTENT_RULES: list[ContentRule] = [
     ContentRule("secret_assignment", re.compile(
         r"(?i)(?<![a-z])(?:[a-z0-9]+[_-])*(?:password|passwd|pwd|secret|token|"
         r"api[_-]?key|private[_-]?key|access[_-]?key|secret[_-]?key|[a-z0-9]+_key)(?![a-z])"
-        r"\s*[:=]\s*['\"]?[^\s'\"]{6,}"), Level.RESTRICTED),
+        r"\s*[:=]\s*['\"]?(?P<value>[^\s'\"]{6,})"), Level.RESTRICTED),
     # Personal data -> confidential
     ContentRule("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), Level.CONFIDENTIAL),
     ContentRule("vn_phone", re.compile(r"(?<!\d)(?:\+84|84|0)(?:3|5|7|8|9)\d{8}(?!\d)"), Level.CONFIDENTIAL),
@@ -100,6 +102,18 @@ DEFAULT_PATH_RULES: dict[str, Level] = {
 class Finding:
     rule: str
     level: Level
+    # Content findings point at text that can be masked (see redaction.py).
+    # Path rules, floors and declared levels describe the whole source:
+    # masking cannot lower them.
+    redactable: bool = False
+
+
+@dataclass
+class Span:
+    start: int
+    end: int
+    rule: str
+    level: Level
 
 
 @dataclass
@@ -108,6 +122,29 @@ class Detector:
     path_rules: dict[str, Level] = field(default_factory=lambda: dict(DEFAULT_PATH_RULES))
     # Text that merely mentions these is ignored (e.g. allowlisted test emails).
     allow: list[str] = field(default_factory=lambda: ["example.com", "example.org", "noreply"])
+
+    def spans(self, text: str) -> list[Span]:
+        """Every sensitive match in text (the `value` group when a rule has one),
+        sorted, without overlaps (the more sensitive match wins)."""
+        found: list[Span] = []
+        for rule in self.content_rules:
+            for m in rule.pattern.finditer(text):
+                hit = m.group(0)
+                if any(a in hit for a in self.allow):
+                    continue
+                if rule.check and not rule.check(hit):
+                    continue
+                g = "value" if "value" in rule.pattern.groupindex and m.group("value") else 0
+                found.append(Span(m.start(g), m.end(g), rule.name, rule.level))
+        found.sort(key=lambda sp: (sp.start, -sp.level, -(sp.end - sp.start)))
+        out: list[Span] = []
+        for sp in found:
+            if out and sp.start < out[-1].end:
+                if sp.level > out[-1].level:
+                    out[-1] = sp
+                continue
+            out.append(sp)
+        return out
 
     def scan_text(self, text: str) -> list[Finding]:
         findings = []
@@ -118,7 +155,7 @@ class Detector:
                     continue
                 if rule.check and not rule.check(hit):
                     continue
-                findings.append(Finding(rule.name, rule.level))
+                findings.append(Finding(rule.name, rule.level, redactable=True))
                 break  # one hit per rule is enough
         return findings
 
@@ -130,6 +167,13 @@ class Detector:
             if any(fnmatch.fnmatchcase(c, pattern) for c in candidates):
                 findings.append(Finding(f"path:{pattern}", level))
         return findings
+
+    def classify_split(self, text: str = "", path: str | None = None) -> tuple[Level, Level, list[Finding]]:
+        """(level, residual, findings): residual is what remains after masking
+        everything content rules found - the level path rules give."""
+        level, findings = self.classify(text, path)
+        residual = max((f.level for f in findings if not f.redactable), default=Level.PUBLIC)
+        return level, residual, findings
 
     def classify(self, text: str = "", path: str | None = None) -> tuple[Level, list[Finding]]:
         findings = self.scan_text(text) if text else []

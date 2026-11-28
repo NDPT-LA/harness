@@ -207,6 +207,14 @@ class OpenAICompatProvider:
                 finish = choice.finish_reason
         return "".join(text_parts), [calls[i] for i in sorted(calls)], finish, usage
 
+    quality: float | None = None  # 0..1, e.g. eval pass rate; used by cost routing
+
+    def prices(self) -> tuple[float, float] | None:
+        cfg = self.config
+        if cfg.price_input is None or cfg.price_output is None:
+            return None
+        return (cfg.price_input, cfg.price_output)
+
     def cost(self, usage: Usage) -> float | None:
         cfg = self.config
         if cfg.price_input is None or cfg.price_output is None:

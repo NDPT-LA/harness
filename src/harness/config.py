@@ -32,6 +32,7 @@ from typing import Any
 from harness.providers.anthropic import AnthropicConfig, AnthropicProvider
 from harness.providers.base import Provider
 from harness.providers.openai_compat import OpenAICompatProvider, OpenAIConfig
+from harness.redaction import RedactingProvider, Redactor
 from harness.router import Router
 from harness.sensitivity import Detector, Level
 
@@ -55,7 +56,8 @@ PRESETS: dict[str, dict[str, Any]] = {
     "deepseek": {"type": "openai", "base_url": "https://api.deepseek.com/v1", "api_key_env": "DEEPSEEK_API_KEY"},
 }
 
-_CONNECTION_KEYS = {"type", "preset", "base_url", "api_key", "api_key_env", "clearance", "max_retries", "timeout"}
+_CONNECTION_KEYS = {"type", "preset", "base_url", "api_key", "api_key_env", "clearance", "max_retries", "timeout",
+                    "redact", "redact_max", "quality"}
 
 
 @dataclass
@@ -81,7 +83,20 @@ def _client_opts(spec: dict[str, Any]) -> dict[str, Any]:
     return {k: spec[k] for k in ("base_url", "max_retries", "timeout") if k in spec}
 
 
-def build_provider(pid: str, spec: dict[str, Any]) -> Provider:
+def build_provider(pid: str, spec: dict[str, Any], redactor: Redactor | None = None) -> Provider:
+    provider = _build_raw_provider(pid, spec)
+    quality = spec.get("quality")
+    if quality is not None:
+        if not 0 <= float(quality) <= 1:
+            raise ValueError(f"provider {pid!r}: quality must be between 0 and 1 (e.g. an eval pass rate)")
+        provider.quality = float(quality)
+    if spec.get("redact"):
+        provider = RedactingProvider(provider, redactor or Redactor(),
+                                     Level.parse(spec.get("redact_max", "confidential")))
+    return provider
+
+
+def _build_raw_provider(pid: str, spec: dict[str, Any]) -> Provider:
     spec = dict(spec)
     if "preset" in spec:
         preset = PRESETS.get(spec["preset"])
@@ -132,13 +147,19 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     if unknown:
         raise ValueError(f"routing.order names unknown provider(s): {unknown}")
     order += [pid for pid in specs if pid not in order]
-    providers = [build_provider(pid, specs[pid]) for pid in order]
-    router = Router(providers, default=routing.get("default"))
 
     sens = data.get("sensitivity", {})
     detector = Detector()
     for pattern, level in sens.get("paths", {}).items():
         detector.path_rules[pattern] = Level.parse(level)
     detector.allow.extend(sens.get("allow", []))
+
+    redactor = Redactor(detector)  # one placeholder mapping per session, shared by all providers
+    providers = [build_provider(pid, specs[pid], redactor) for pid in order]
+    unknown_routing = set(routing) - {"default", "order", "strategy", "min_quality", "escalate"}
+    if unknown_routing:
+        raise ValueError(f"unknown [routing] key(s): {sorted(unknown_routing)}")
+    router = Router(providers, default=routing.get("default"), strategy=routing.get("strategy", "preference"),
+                    min_quality=float(routing.get("min_quality", 0.0)), escalate=routing.get("escalate", True))
     return HarnessConfig(router, detector, Level.parse(sens.get("floor", "public")), specs,
                          sandbox=data.get("sandbox", {}), raw=data)

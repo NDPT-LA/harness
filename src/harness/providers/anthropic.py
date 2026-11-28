@@ -185,6 +185,12 @@ class AnthropicProvider:
         )
         return Turn(text, calls, _STOP.get(response.stop_reason, END), usage, raw=content)
 
+    quality: float | None = None  # 0..1, e.g. eval pass rate; used by cost routing
+
+    def prices(self) -> tuple[float, float] | None:
+        p = PRICES.get(self.model)
+        return (p.input, p.output) if p else None
+
     def cost(self, usage: Usage) -> float | None:
         price = PRICES.get(self.model)
         return cost_from_price(price, usage) if price else None

@@ -9,12 +9,18 @@
 [routing]
 default = "claude"
 order = ["claude", "local"]
+strategy = "preference"       # preference | cost (cheapest cleared provider with quality >= min_quality)
+# min_quality = 0.6
+# escalate = true             # cost strategy: move to a better provider when the agent struggles
 
 [providers.claude]
 type = "anthropic"            # reads ANTHROPIC_API_KEY (or an `ant auth login` profile)
 model = "claude-opus-5-5"
 effort = "high"
 clearance = "internal"
+# redact = true               # also accept confidential conversations with personal data masked
+# redact_max = "confidential" # "restricted" would mask credentials too (less reliable; opt in knowingly)
+# quality = 0.95              # 0..1 for cost routing, e.g. this provider's eval pass rate
 
 [providers.local]
 preset = "ollama"             # ollama | lmstudio | vllm | llamacpp | openai | gemini | openrouter | groq | deepseek

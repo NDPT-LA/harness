@@ -97,6 +97,9 @@ class AgentConfig:
     # when the last request used more than this share of the provider's
     # context window (providers expose `context_window`; None disables).
     compact_ratio: float = 0.8
+    # Cost routing: escalate to a better provider after this many failed tool
+    # calls in a row (or when stuck detection fires).
+    escalate_after_errors: int = 3
     # Ask the model to rate each call that needs approval (security_risk);
     # the permission policy can then auto-allow low-risk calls.
     risk_assessment: bool = False
@@ -140,8 +143,16 @@ class Agent:
         self.on_route = on_route
         self.transcript: list[Message] = []
         self.level: Level = self.config.floor
+        # What masking cannot remove (paths, floors, declared levels): a
+        # redacting provider only needs clearance for this.
+        self.residual: Level = self.config.floor
         self._level_reason = f"session floor {self.config.floor}" if self.config.floor else "start"
         self._current: Provider | None = None
+        # Cost routing: the quality the next provider must have. Rises when the
+        # agent struggles (escalation); never falls within a session.
+        self.required_quality: float = self.router.min_quality
+        self._escalate_reason = ""
+        self._consecutive_tool_errors = 0
         self._repeats: list[str] = []  # signatures of recent (call, result) pairs
         self.session = session
         self.hooks = hooks or HookManager()
@@ -158,15 +169,18 @@ class Agent:
 
     # -- sensitivity -------------------------------------------------------
     def _classify(self, text: str, path: str | None, declared: int, source: str) -> Level:
-        level, findings = self.detector.classify(text, path)
+        level, residual, findings = self.detector.classify_split(text, path)
         level = max(level, Level(declared))
-        if level > self.level:
+        residual = max(residual, Level(declared))  # a declared level cannot be masked
+        if level > self.level or residual > self.residual:
             rules = ", ".join(f.rule for f in findings) or "declared by tool"
             reason = f"{source}: {rules}"
-            self.trace.log("sensitivity", old=str(self.level), new=str(level), reason=reason)
-            self.level, self._level_reason = level, reason
+            if level > self.level:
+                self.trace.log("sensitivity", old=str(self.level), new=str(level), reason=reason)
+                self.level, self._level_reason = level, reason
+            self.residual = max(self.residual, residual)
             if self.session:
-                self.session.level(level, reason)
+                self.session.level(self.level, reason, self.residual)
         return level
 
     # -- transcript --------------------------------------------------------
@@ -181,6 +195,7 @@ class Agent:
         self.transcript = list(data.transcript)
         if data.level > self.level:
             self.level, self._level_reason = data.level, f"resumed session: {data.level_reason}"
+        self.residual = max(self.residual, data.residual)
 
     # -- compaction ----------------------------------------------------------
     def _maybe_compact(self, provider: Provider) -> Usage | None:
@@ -211,14 +226,29 @@ class Agent:
         return turn.usage
 
     def _select_provider(self) -> Provider:
-        provider = self.router.select(self.level)
+        provider = self.router.select(self.level, self.residual, self.required_quality)
         if self._current is None or provider.id != self._current.id:
-            self.trace.log("route", provider=provider.id, model=provider.model,
-                           level=str(self.level), reason=self._level_reason)
+            reason = self._escalate_reason or self._level_reason
+            if provider.clearance < self.level:
+                reason += f" (redacted: values above {provider.clearance} are masked)"
+            self.trace.log("route", provider=provider.id, model=provider.model, level=str(self.level),
+                           residual=str(self.residual), quality=self.required_quality, reason=reason)
             if self.on_route:
-                self.on_route(provider, self.level, self._level_reason)
+                self.on_route(provider, self.level, reason)
             self._current = provider
+            self._escalate_reason = ""
         return provider
+
+    def _maybe_escalate(self, why: str) -> None:
+        """Cost routing cascade: the current provider is struggling, so require
+        a better one from the next request on (if a better one is cleared)."""
+        if self.router.strategy != "cost" or not self.router.escalate or self._current is None:
+            return
+        need = self.router.better_than(self._current, self.level, self.residual)
+        if need is not None and need > self.required_quality:
+            self.trace.log("escalate", from_provider=self._current.id, why=why, required_quality=need)
+            self.required_quality = need
+            self._escalate_reason = f"escalated: {why}"
 
     # -- tools -------------------------------------------------------------
     # -- risk self-assessment (OpenHands-style) ---------------------------------
@@ -330,6 +360,9 @@ class Agent:
             if self.on_tool:
                 self.on_tool(call.name, args, text, is_error)
             text += self._stuck_note(call, text)
+            self._consecutive_tool_errors = self._consecutive_tool_errors + 1 if is_error else 0
+            if self._consecutive_tool_errors >= self.config.escalate_after_errors:
+                self._maybe_escalate(f"{self._consecutive_tool_errors} failed tool calls in a row")
             results.append(ToolResult(call.id, text, is_error))
         return ToolResultsMessage(results, msg_level)
 
@@ -348,6 +381,7 @@ class Agent:
             streak += 1
         if streak >= self.config.stuck_threshold:
             self.trace.log("stuck_warning", name=call.name, repeats=streak)
+            self._maybe_escalate(f"repeated {call.name} call")
             return (f"\n\n[harness] You have made this exact call {streak} times and got the same result. "
                     "Repeating it will not help: change your approach, or stop and explain what is blocking you.")
         return ""
@@ -434,5 +468,5 @@ class Agent:
         return result("max_turns")
 
     def count_context_tokens(self) -> int | None:
-        provider = self.router.select(self.level)
+        provider = self.router.select(self.level, self.residual, self.required_quality)
         return provider.count_tokens(self.system, list(self.tools.tools.values()), self.transcript)
