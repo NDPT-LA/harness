@@ -83,7 +83,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Lifecycle hooks with Claude Code's event names (`PreToolUse`, `PostToolUse`, `Stop`, …), as Python callables or as shell commands. A `Stop` hook can refuse the finish and send the agent back to work.
 - MCP client (stdio and streamable HTTP) with schema-validated tool input.
 - Skills (`SKILL.md`) with progressive disclosure.
-- Sub-agents with isolated context and read-only tools, run in parallel.
+- Sub-agents with isolated context and read-only tools, run in parallel. Sub-agents that may write (`delegate_edit`) work in their own copy of the workspace and hand back a diff. The lead applies it with `apply_changes` (approval and checkpoints apply), and a change set is refused if its files changed in the meantime.
 - Persistent memory across sessions.
 
 ### Operations

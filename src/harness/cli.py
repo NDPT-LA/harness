@@ -24,7 +24,7 @@ from harness.semantic import from_config as semantic_tool
 from harness.sessions import SessionStore
 from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
-from harness.subagents import UsageSink, delegate_tool
+from harness.subagents import ChangeStore, UsageSink, apply_changes_tool, delegate_edit_tool, delegate_tool
 from harness.tools.base import ToolRegistry
 from harness.tools.builtin import DockerShell, LocalShell, SeatbeltShell, Workspace, default_registry
 from harness.tools.memory import MemoryStore, memory_tool
@@ -202,6 +202,12 @@ def main() -> None:
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     if args.mode or args.yolo:
         policy.set_mode("yolo" if args.yolo else args.mode)
+    if not args.no_subagents:
+        changes = ChangeStore()
+        tools.register(delegate_edit_tool(cfg.router, root, lambda r: default_registry(Workspace(r), shell), changes,
+                                          approver=policy.approver(ask_approval), config=config, sink=sink,
+                                          trace_dir=str(trace_path.with_suffix("")), detector=cfg.detector))
+        tools.register(apply_changes_tool(root, changes))
 
     agent = Agent(
         cfg.router,

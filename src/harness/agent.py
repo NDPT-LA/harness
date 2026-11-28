@@ -401,9 +401,11 @@ class Agent:
             self._consecutive_tool_errors = self._consecutive_tool_errors + 1 if is_error else 0
             if self._consecutive_tool_errors >= self.config.escalate_after_errors:
                 self._maybe_escalate(f"{self._consecutive_tool_errors} failed tool calls in a row")
-            if call.id in approved_ids and not is_error and call.name in ("edit_file", "write_file") \
-                    and path and path not in self._files_changed:
-                self._files_changed.append(path)
+            if call.id in approved_ids and not is_error:
+                changed = [path] if call.name in ("edit_file", "write_file") and path else []
+                if call.name == "apply_changes" and ": " in text:  # "Applied changes_1: a.py, b.py"
+                    changed = text.split(": ", 1)[1].splitlines()[0].split(", ")
+                self._files_changed += [p for p in changed if p not in self._files_changed]
             results.append(ToolResult(call.id, text, is_error))
         return ToolResultsMessage(results, msg_level)
 
