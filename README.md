@@ -45,6 +45,8 @@ Regexes miss paraphrased secrets, so treat path rules and the session floor as t
 - **Client-side compaction.** For providers without server-side compaction (`context_window` set in the config), the agent asks the current provider for a summary once a request uses 80% of the window. It then appends a compaction marker: history stays append-only, and the summary keeps the conversation's sensitivity level.
 - **Checkpoints.** Before `edit_file`, `write_file` or `run_shell` runs, the workspace is snapshotted into a shadow git repo under `.harness/checkpoints/`. Your own repo is untouched, and the folder does not need to be a repo. `/checkpoints` lists the snapshots, and `/restore N` rolls files back. The state before a restore is saved first, so a restore can itself be undone.
 - **Hooks.** `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`, using Claude Code's event names, either as Python callables or as shell commands in `harness.toml`. A command receives the event as JSON on stdin. Exit code 2 blocks the action, with stderr as the reason. Stdout is added as context, for example lint output after an edit.
+- **MCP.** Tools from Model Context Protocol servers (stdio or streamable HTTP, `[mcp.servers.*]` in the config) become `mcp__<server>__<tool>`. Inputs are validated against the server's JSON Schema and calls go through approval. Each server can declare a sensitivity `level` for everything it returns.
+- **Skills.** `SKILL.md` folders in `~/.harness/skills`, `<workspace>/.harness/skills` or `<workspace>/.claude/skills`. Only names and descriptions go into the system prompt; the model loads a skill's full instructions (or its files) with the `skill` tool when a task matches.
 - **Stuck detection.** When the same tool call keeps returning the same result, the model gets a warning, and the run stops if it carries on.
 - **Agent loop.** Handles every `stop_reason` (`tool_use`, `end_turn`, `max_tokens`, `refusal`, `pause_turn`, `compaction`). Parallel tool calls come back as one message. History is append-only, the number of turns is capped, and tool errors are sent back to the model instead of crashing the loop.
 - **Streaming.** Text and reasoning summaries stream live. Tool inputs stream as they are generated, are checked against pydantic schemas on arrival, and a turn is retried if its tool JSON cannot be parsed.
@@ -155,6 +157,8 @@ src/harness/
   permissions.py    allow / ask / deny rules and modes
   hooks.py          lifecycle hooks (Python and shell)
   checkpoints.py    shadow-git snapshots and restore
+  mcp_client.py     MCP servers as tools
+  skills.py         SKILL.md discovery and the skill tool
   subagents.py      delegate tool
   pricing.py        token -> USD
   trace.py          JSONL tracing

@@ -14,6 +14,8 @@ from harness.dotenv import load_dotenv
 from harness.checkpoints import MUTATING_TOOLS, Checkpointer
 from harness.hooks import HookManager
 from harness.instructions import load_instructions
+from harness.mcp_client import load_mcp
+from harness.skills import discover_skills, skill_tool, skills_index
 from harness.sessions import SessionStore
 from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
@@ -121,6 +123,15 @@ def main() -> None:
     tools = default_registry(workspace, shell)
     if args.memory_dir:
         tools.register(memory_tool(MemoryStore(args.memory_dir)))
+    skills = discover_skills(root, cfg.raw.get("skills", {}).get("dirs"),
+                             on_error=lambda msg: print(f"{BOLD}[skills]{RESET} {msg}"))
+    if skills:
+        tools.register(skill_tool(skills))
+        print(f"skills: {', '.join(sorted(skills))}")
+    mcp = load_mcp(cfg.raw.get("mcp", {}), tools, on_error=lambda msg: print(f"{BOLD}[mcp]{RESET} {msg}"))
+    if mcp:
+        print(f"mcp: {sum(len(s.tools) for s in mcp.servers.values())} tools from "
+              f"{', '.join(mcp.servers) or 'no servers'}")
 
     config = AgentConfig(floor=floor)
     sink = UsageSink()
@@ -160,7 +171,7 @@ def main() -> None:
         on_delta=print_delta,
         on_tool=print_tool,
         on_route=print_route,
-        instructions=load_instructions(root),
+        instructions=load_instructions(root) + [f for f in [skills_index(skills)] if f],
         session=session,
         hooks=hooks,
     )
@@ -176,6 +187,14 @@ def main() -> None:
     hooks.fire("SessionStart")
     print(f"mode: {policy.mode}  checkpoints: {'on' if checkpointer else 'off'}")
     print("commands: /mode [default|auto-edit|plan|yolo]  /checkpoints  /restore N  /tokens  /level  Ctrl-D quits")
+    try:
+        repl(agent, policy, checkpointer, sink)
+    finally:
+        if mcp:
+            mcp.close()
+
+
+def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink) -> None:
     while True:
         try:
             task = input("\nyou> ").strip()

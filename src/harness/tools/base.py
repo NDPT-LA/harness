@@ -45,7 +45,7 @@ class ToolContext:
 class Tool:
     name: str
     description: str
-    input_model: type[BaseModel]
+    input_model: type[BaseModel] | None
     fn: Callable[[Any], str]
     # Tools that change the world (write files, run commands) need approval.
     requires_approval: bool = False
@@ -56,6 +56,9 @@ class Tool:
     parallel_safe: bool = False
     # If True, fn is called as fn(args, ctx: ToolContext).
     wants_context: bool = False
+    # For tools defined by a raw JSON Schema (e.g. from MCP servers) instead
+    # of a pydantic model: input is validated against it and passed as a dict.
+    json_schema: dict[str, Any] | None = None
 
     def definition(self) -> dict[str, Any]:
         """Generic JSON-Schema definition (works with every provider).
@@ -63,6 +66,8 @@ class Tool:
         Providers that know an Anthropic-defined tool use `native_definition`
         instead; this method never returns it.
         """
+        if self.json_schema is not None:
+            return {"name": self.name, "description": self.description, "input_schema": self.json_schema}
         schema = self.input_model.model_json_schema()
         schema.pop("title", None)
         schema["additionalProperties"] = False
@@ -94,10 +99,21 @@ class ToolRegistry:
         tool = self.tools.get(name)
         if tool is None:
             return ToolOutcome(f"Unknown tool: {name}", is_error=True)
-        try:
-            args = tool.input_model.model_validate(raw_input)
-        except ValidationError as exc:
-            return ToolOutcome(f"Invalid input for {name}: {exc}", is_error=True)
+        if tool.json_schema is not None:
+            import jsonschema
+
+            try:
+                jsonschema.validate(raw_input, tool.json_schema)
+            except jsonschema.ValidationError as exc:
+                return ToolOutcome(f"Invalid input for {name}: {exc.message}", is_error=True)
+            except jsonschema.SchemaError:
+                pass  # a server's broken schema: let the server judge the input
+            args = raw_input
+        else:
+            try:
+                args = tool.input_model.model_validate(raw_input)
+            except ValidationError as exc:
+                return ToolOutcome(f"Invalid input for {name}: {exc}", is_error=True)
         try:
             out = tool.fn(args, ctx or ToolContext()) if tool.wants_context else tool.fn(args)
             return out if isinstance(out, ToolOutcome) else ToolOutcome(str(out))

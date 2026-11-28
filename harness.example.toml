@@ -82,3 +82,18 @@ enabled = true                # snapshot files before edits/commands; /checkpoin
 # [[hooks.PreToolUse]]
 # matcher = "run_shell"
 # command = "python3 scripts/check_command.py"
+
+# MCP servers: their tools appear as mcp__<server>__<tool> (they need approval;
+# allow them with a permissions rule like tool = "mcp__docs__*").
+# [mcp.servers.github]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-github"]
+# env = { GITHUB_PERSONAL_ACCESS_TOKEN = "${GITHUB_TOKEN}" }
+# level = "internal"           # sensitivity of everything this server returns
+#
+# [mcp.servers.docs]
+# url = "https://example.com/mcp"
+
+# Extra skill folders, besides ~/.harness/skills, .harness/skills and .claude/skills:
+# [skills]
+# dirs = ["~/my-skills"]
