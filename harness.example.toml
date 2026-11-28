@@ -45,3 +45,7 @@ allow = ["mycompany-test.local"]   # substrings that never count as sensitive
 "data/customers/*" = "confidential"
 "secrets/*" = "restricted"
 "*.sql" = "confidential"
+
+[sandbox]
+mode = "seatbelt"             # none | seatbelt (macOS) | docker
+network = false               # allow network inside the sandbox

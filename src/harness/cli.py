@@ -17,7 +17,7 @@ from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
 from harness.subagents import UsageSink, delegate_tool
 from harness.tools.base import ToolRegistry
-from harness.tools.builtin import DockerShell, LocalShell, Workspace, default_registry
+from harness.tools.builtin import DockerShell, LocalShell, SeatbeltShell, Workspace, default_registry
 from harness.tools.memory import MemoryStore, memory_tool
 from harness.trace import Trace
 
@@ -73,7 +73,10 @@ def main() -> None:
     parser.add_argument("--level", choices=[str(lv) for lv in Level],
                         help="Session sensitivity floor (overrides the config).")
     parser.add_argument("--yolo", action="store_true", help="Skip approval prompts (careful).")
-    parser.add_argument("--docker", action="store_true", help="Run shell commands in a Docker sandbox.")
+    parser.add_argument("--sandbox", choices=["none", "seatbelt", "docker"],
+                        help="Where shell commands run (default: [sandbox] mode in the config, else none).")
+    parser.add_argument("--network", action="store_true", help="Allow network access inside the sandbox.")
+    parser.add_argument("--docker", action="store_true", help="Same as --sandbox docker.")
     parser.add_argument("--no-subagents", action="store_true", help="Disable the delegate tool.")
     parser.add_argument("--memory-dir", default=".harness/memory",
                         help="Persistent memory directory ('' to disable).")
@@ -105,7 +108,13 @@ def main() -> None:
     trace_path = Path("runs") / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 
     workspace = Workspace(root)
-    tools = default_registry(workspace, DockerShell() if args.docker else LocalShell())
+    sandbox = "docker" if args.docker else (args.sandbox or cfg.sandbox.get("mode", "none"))
+    network = args.network or cfg.sandbox.get("network", False)
+    if sandbox == "seatbelt" and not SeatbeltShell.available():
+        raise SystemExit("seatbelt sandbox needs macOS (/usr/bin/sandbox-exec)")
+    shell = {"none": LocalShell(), "seatbelt": SeatbeltShell(network=network),
+             "docker": DockerShell(network=network)}[sandbox]
+    tools = default_registry(workspace, shell)
     if args.memory_dir:
         tools.register(memory_tool(MemoryStore(args.memory_dir)))
 
@@ -142,7 +151,7 @@ def main() -> None:
         agent.restore(resumed)
     providers = ", ".join(f"{p.id}:{p.model}({p.clearance})" for p in cfg.router.providers)
     print(f"providers: {providers}  default: {cfg.router.default_provider.id}  floor: {floor}")
-    print(f"workspace: {root.resolve()}  trace: {trace_path}")
+    print(f"workspace: {root.resolve()}  sandbox: {sandbox}{' +network' if network else ''}  trace: {trace_path}")
     print(f"session: {session.id}" + (f" (resumed, {len(agent.transcript)} messages, level={agent.level})"
                                        if resumed else "") + f"   resume later with --resume {session.id}")
     if agent.system != config.system:

@@ -109,6 +109,68 @@ class DockerShell:
         ]
 
 
+SEATBELT_PROFILE = """
+(version 1)
+(allow default)
+
+; Writes: only the workspace and temp dirs. .git stays read-only.
+(deny file-write*)
+(allow file-write*
+    (subpath (param "WORKSPACE"))
+    (subpath "/private/tmp")
+    (subpath "/private/var/folders")
+    (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty")
+    (regex #"^/dev/fd/"))
+(deny file-write* (subpath (string-append (param "WORKSPACE") "/.git")))
+
+; Reads: no credentials or other private files from the home directory.
+(deny file-read*
+    (subpath (string-append (param "HOME") "/.ssh"))
+    (subpath (string-append (param "HOME") "/.aws"))
+    (subpath (string-append (param "HOME") "/.gnupg"))
+    (subpath (string-append (param "HOME") "/.config"))
+    (subpath (string-append (param "HOME") "/.docker"))
+    (subpath (string-append (param "HOME") "/.kube"))
+    (subpath (string-append (param "HOME") "/Library/Keychains"))
+    (literal (string-append (param "HOME") "/.netrc"))
+    (literal (string-append (param "HOME") "/.npmrc"))
+    (literal (string-append (param "HOME") "/.pypirc")))
+%NETWORK%
+"""
+
+DENY_NETWORK = """
+; Network: none, except local unix sockets.
+(deny network*)
+(allow network* (local unix-socket) (remote unix-socket))
+"""
+
+
+class SeatbeltShell:
+    """macOS sandbox via `sandbox-exec` (the mechanism Codex CLI and Gemini CLI
+    use). Lighter than Docker - no container, the host toolchain still works -
+    but the kernel enforces: writes only inside the workspace (and temp),
+    `.git` read-only, credential directories unreadable, no network by default.
+    """
+
+    def __init__(self, network: bool = False):
+        self.network = network
+
+    @staticmethod
+    def available() -> bool:
+        return Path("/usr/bin/sandbox-exec").exists()
+
+    def profile(self) -> str:
+        return SEATBELT_PROFILE.replace("%NETWORK%", "" if self.network else DENY_NETWORK)
+
+    def argv(self, command: str, root: Path) -> list[str]:
+        return [
+            "/usr/bin/sandbox-exec", "-p", self.profile(),
+            "-D", f"WORKSPACE={root.resolve()}",
+            "-D", f"HOME={Path.home().resolve()}",
+            "/bin/sh", "-c", command,
+        ]
+
+
 class ListDirInput(BaseModel):
     path: str = Field(".", description="Directory relative to the workspace root.")
 

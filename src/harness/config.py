@@ -64,6 +64,8 @@ class HarnessConfig:
     detector: Detector
     floor: Level = Level.PUBLIC
     provider_specs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    sandbox: dict[str, Any] = field(default_factory=dict)  # [sandbox] mode / network
+    raw: dict[str, Any] = field(default_factory=dict)      # the whole parsed file
 
 
 def _dataclass_kwargs(cls: type, spec: dict[str, Any]) -> dict[str, Any]:
@@ -133,4 +135,5 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     for pattern, level in sens.get("paths", {}).items():
         detector.path_rules[pattern] = Level.parse(level)
     detector.allow.extend(sens.get("allow", []))
-    return HarnessConfig(router, detector, Level.parse(sens.get("floor", "public")), specs)
+    return HarnessConfig(router, detector, Level.parse(sens.get("floor", "public")), specs,
+                         sandbox=data.get("sandbox", {}), raw=data)
