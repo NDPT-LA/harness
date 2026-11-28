@@ -20,9 +20,12 @@ call here is a no-op. To export, install the extra and configure it:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any
 
+_trace: Any
+_tracer: Any
 try:
     from opentelemetry import trace as _trace
 

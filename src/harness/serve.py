@@ -42,7 +42,8 @@ from harness.instructions import load_instructions
 from harness.permissions import PermissionPolicy
 from harness.secretguard import install as install_secret_guard
 from harness.tools.builtin import Workspace, default_registry, make_shell
-from harness.tools.todo import TodoList, install as install_todo, todo_tool
+from harness.tools.todo import TodoList, todo_tool
+from harness.tools.todo import install as install_todo
 from harness.trace import Trace
 from harness.verify import from_config as verify_gate
 

@@ -76,7 +76,8 @@ def test_json_mode_loop(tmp_path):
                                      "content": '{"tool": "read_file", "input": {"path": "a.txt"}}'}
     # every $ref points at a hoisted definition
     schema = action_schema(list(tools.tools.values()))
-    import json as _json, re as _re
+    import json as _json
+    import re as _re
     for ref in _re.findall(r'"\$ref": "#/\$defs/([^"]+)"', _json.dumps(schema)):
         assert ref in schema.get("$defs", {})
 

@@ -28,9 +28,9 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 from pydantic import BaseModel, Field
 
@@ -47,7 +47,8 @@ _REGEX_DEFS = {
         r"^\s*(?:export\s+)?(?:interface|type)\s+(\w+)",
     ],
     (".go",): [r"^func\s+(?:\([^)]*\)\s*)?(\w+)\s*\([^)]*\)", r"^type\s+(\w+)\s+(?:struct|interface)"],
-    (".rs",): [r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)", r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+(\w+)"],
+    (".rs",): [r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)",
+               r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+(\w+)"],
     (".java", ".kt", ".cs"): [r"^\s*(?:public|private|protected|internal)?\s*(?:static\s+)?(?:final\s+)?"
                                r"(?:class|interface|enum|record)\s+(\w+)"],
     (".rb",): [r"^\s*def\s+(?:self\.)?(\w+[?!]?)", r"^\s*(?:class|module)\s+(\w+)"],

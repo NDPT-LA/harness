@@ -41,7 +41,9 @@ def point(data: SessionData, turn: int) -> ReplayPoint:
     if not 1 <= turn <= len(turns):
         raise ValueError(f"turn must be 1..{len(turns)} for this session")
     i = turns[turn - 1]
-    return ReplayPoint(i, data.transcript[:i], data.transcript[i])
+    original = data.transcript[i]
+    assert isinstance(original, AssistantMessage)
+    return ReplayPoint(i, data.transcript[:i], original)
 
 
 def pick_provider(router: Router, data: SessionData, provider_id: str | None) -> Any:

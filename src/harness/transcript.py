@@ -13,7 +13,7 @@ Another provider renders only the neutral text and tool calls.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any, Union
+from typing import Any
 
 from harness.sensitivity import Level
 
@@ -71,7 +71,7 @@ class CompactionMessage:
     level: Level = Level.PUBLIC
 
 
-Message = Union[UserMessage, AssistantMessage, ToolResultsMessage, CompactionMessage]
+Message = UserMessage | AssistantMessage | ToolResultsMessage | CompactionMessage
 
 
 def effective_view(transcript: list[Message]) -> list[Message]:
@@ -80,14 +80,15 @@ def effective_view(transcript: list[Message]) -> list[Message]:
     idx = next((i for i in range(len(transcript) - 1, -1, -1)
                 if isinstance(transcript[i], CompactionMessage)), None)
     if idx is None:
-        msgs = list(transcript)
+        msgs: list[Message] = list(transcript)
     else:
         c = transcript[idx]
+        assert isinstance(c, CompactionMessage)
         first = next((m.text for m in transcript if isinstance(m, UserMessage)), "")
         head = UserMessage(f"{first}\n\n[The earlier part of this conversation was compacted. "
                            f"Summary of the work so far:]\n{c.summary}", c.level)
-        msgs = [head] + [m for m in transcript[c.keep_from:idx] + transcript[idx + 1:]
-                         if not isinstance(m, CompactionMessage)]
+        msgs = [head, *(m for m in transcript[c.keep_from:idx] + transcript[idx + 1:]
+                        if not isinstance(m, CompactionMessage))]
     merged: list[Message] = []
     for m in msgs:
         if isinstance(m, UserMessage) and merged and isinstance(merged[-1], UserMessage):
@@ -143,7 +144,7 @@ class Usage:
     cache_read_input_tokens: int = 0
     cache_creation_input_tokens: int = 0
 
-    def add(self, other: "Usage | None") -> None:
+    def add(self, other: Usage | None) -> None:
         if other is None:
             return
         self.input_tokens += other.input_tokens

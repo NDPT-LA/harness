@@ -21,7 +21,7 @@ def test_trailing_whitespace_ignored(tmp_path):
 
 
 def test_ambiguous_fuzzy_match_is_refused(tmp_path):
-    out, text = edit(tmp_path, "return  2", "return 3", text="def a():\n    return 2\ndef b():\n    return 2\n")
+    out, _text = edit(tmp_path, "return  2", "return 3", text="def a():\n    return 2\ndef b():\n    return 2\n")
     assert out.is_error
 
 

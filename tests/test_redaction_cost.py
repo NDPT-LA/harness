@@ -2,7 +2,6 @@
 
 import json
 
-from fakes import FakeClient, claude, resp, text, tool_use
 from test_routing import FakeOpenAI
 
 from harness.agent import Agent, AgentConfig
@@ -146,7 +145,7 @@ clearance = "restricted"
 quality = 0.5
 ''')
     cfg = load_config(f)
-    cloud, local = cfg.router.providers
+    cloud, _local = cfg.router.providers
     assert isinstance(cloud, RedactingProvider) and cloud.quality == 0.8 and cloud.id == "cloud"
     assert cloud.redactor.detector is cfg.detector
     assert cfg.router.strategy == "cost" and cfg.router.select(Level.CONFIDENTIAL, Level.PUBLIC).id == "cloud"

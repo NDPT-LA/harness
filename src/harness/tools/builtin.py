@@ -160,7 +160,7 @@ def _rg_binary() -> str | None:
     return path if path and os.access(path, os.X_OK) else None
 
 
-def _ripgrep(workspace: "Workspace", base: Path, args: Any) -> tuple[list[str], bool] | None:
+def _ripgrep(workspace: Workspace, base: Path, args: Any) -> tuple[list[str], bool] | None:
     """grep through ripgrep when it is installed (much faster on large trees).
     Same semantics as the Python scan: hidden and ignored files included,
     SKIP_DIRS excluded, Python-compatible regexes via PCRE2 when available.
@@ -177,7 +177,7 @@ def _ripgrep(workspace: "Workspace", base: Path, args: Any) -> tuple[list[str], 
     if args.glob and "/" not in args.glob:
         cmd += ["--glob", args.glob]  # a name glob narrows rg's walk; path globs are applied below
     cmd += ["--pcre2", "-e", args.pattern, "--", workspace.rel(base)]
-    run = dict(capture_output=True, text=True, errors="replace", timeout=60, cwd=workspace.root)
+    run: dict[str, Any] = dict(capture_output=True, text=True, errors="replace", timeout=60, cwd=workspace.root)
     try:
         proc = subprocess.run(cmd, **run)
         if proc.returncode == 2 and "pcre2" in proc.stderr.lower():  # rg built without PCRE2
@@ -187,7 +187,8 @@ def _ripgrep(workspace: "Workspace", base: Path, args: Any) -> tuple[list[str], 
         return None
     if proc.returncode not in (0, 1):
         return None
-    hits, truncated = [], False
+    hits: list[str] = []
+    truncated = False
 
     def order(line: str) -> tuple[str, int]:
         path, _, rest = line.partition(":")
@@ -389,7 +390,7 @@ def resolve_sandbox(mode: str) -> str:
     return "none"
 
 
-def make_shell(mode: str, network: bool = False, proxy: Any = None) -> "ShellRunner":
+def make_shell(mode: str, network: bool = False, proxy: Any = None) -> ShellRunner:
     mode = resolve_sandbox(mode)
     if mode not in SANDBOX_MODES:
         raise ValueError(f"unknown sandbox mode {mode!r}; choose from {', '.join(SANDBOX_MODES)}")
@@ -505,13 +506,14 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
             from harness.tools.fuzzy import fuzzy_replace
 
             new_text, m = fuzzy_replace(text, args.old_string, args.new_string)
-            if new_text is not None:
+            if new_text is not None and not isinstance(m, int):
                 path.write_text(new_text)
                 return with_instructions(
-                    f"Edited {args.path}: 1 replacement at line {m.start + 1} (matched ignoring {m.how.replace('-', ' ')}"
+                    f"Edited {args.path}: 1 replacement at line {m.start + 1} "
+                    f"(matched ignoring {m.how.replace('-', ' ')}"
                     f"{'; replacement re-indented' if m.how == 'indentation' else ''}). Copy old_string "
                     "exactly next time.", path)
-            if m:
+            if isinstance(m, int) and m:
                 raise ToolError(f"old_string not found exactly in {args.path}, and it matches {m} places when "
                                 "whitespace is ignored. Add surrounding lines to make it unique.")
         if count == 0:

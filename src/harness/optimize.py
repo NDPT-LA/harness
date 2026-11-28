@@ -23,9 +23,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from harness.evals import TrialResult
 from harness.sensitivity import Level
@@ -46,7 +47,7 @@ class Score:
     total: int
     tokens: int
 
-    def better_than(self, other: "Score") -> bool:
+    def better_than(self, other: Score) -> bool:
         return (self.passed, -self.tokens) > (other.passed, -other.tokens)
 
     def __str__(self) -> str:
@@ -59,7 +60,7 @@ def score(results: list[TrialResult]) -> Score:
 
 
 def tool_calls_of(trace: Path, limit: int = 25) -> list[str]:
-    calls = []
+    calls: list[str] = []
     if not trace.exists():
         return calls
     for line in trace.read_text().splitlines():

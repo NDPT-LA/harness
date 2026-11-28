@@ -41,7 +41,11 @@ harness-eval = "harness.eval_cli:main"
 harness-serve = "harness.serve:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=8",
+    "ruff>=0.17.6",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -54,3 +58,27 @@ packages = ["src/harness"]
 testpaths = ["tests"]
 norecursedirs = ["evals"]
 pythonpath = ["src", "tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["evals/tasks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I", "SIM", "RUF"]
+ignore = [
+    "SIM105",  # contextlib.suppress: try/except reads plainer here
+    "SIM108",  # ternaries are not always clearer
+    "RUF001", "RUF002", "RUF003",  # Vietnamese text in strings and comments
+    "B008",    # pydantic Field() defaults
+    "B904",    # SystemExit/ToolError raised in except: the message is for the user or model, not a traceback
+    "UP042",   # Decision(str, Enum): StrEnum would change str(Decision.X)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E402", "B011", "E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true

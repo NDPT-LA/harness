@@ -67,7 +67,7 @@ def test_allowed_command_runs_without_asking(tmp_path):
 def test_docker_argv_isolates():
     argv = DockerShell().argv("pytest", Path("/w"))
     assert argv[:3] == ["docker", "run", "--rm"]
-    assert "none" == argv[argv.index("--network") + 1]
+    assert argv[argv.index("--network") + 1] == "none"
     assert "/w:/workspace" in argv
     assert argv[-3:] == ["sh", "-c", "pytest"]
 

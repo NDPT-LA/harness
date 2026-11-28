@@ -450,8 +450,11 @@ tests/                offline tests (scripted fake clients) and opt-in live test
 
 ```bash
 uv run pytest                                          # offline, no API keys required
+uv run ruff check src tests && uv run mypy src         # lint and type check (both run in CI)
 HARNESS_LIVE_MODEL=qwen3:4b uv run pytest tests/live   # against a running Ollama instance
 ```
+
+CI runs all of this on Linux (with bubblewrap and ripgrep) and macOS (with Seatbelt) for every push.
 
 The offline suite drives the full loop with scripted fake clients. It covers stop-reason handling, routing and leak prevention, permission and sandbox enforcement, sessions, compaction, hooks, checkpoints, MCP (with a real stdio server), skills and the validity of every eval task.
 

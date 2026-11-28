@@ -16,9 +16,10 @@ from __future__ import annotations
 import fnmatch
 import inspect
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable
+from typing import Any
 
 
 class Decision(str, Enum):
@@ -132,7 +133,7 @@ class PermissionPolicy:
             raise ValueError("auto_allow_below must be 'medium' (allow low) or 'high' (allow low and medium)")
 
     @classmethod
-    def from_config(cls, section: dict[str, Any]) -> "PermissionPolicy":
+    def from_config(cls, section: dict[str, Any]) -> PermissionPolicy:
         return cls(rules_from_config(section.get("rules", [])) + list(DEFAULT_RULES),
                    mode=section.get("mode", "default"),
                    auto_allow_below=section.get("auto_allow_below"),
@@ -172,9 +173,9 @@ class PermissionPolicy:
                     return t.decision, t  # no mode or risk rating turns this into ALLOW
         if decision is Decision.ASK and (self.mode == "yolo" or (self.mode == "auto-edit" and tool in EDIT_TOOLS)):
             return Decision.ALLOW, rule
-        if decision is Decision.ASK and self._low_enough(risk):
-            if not (SHELL_ALIASES.get(tool, tool) == "run_shell" and _SHELL_META.search(subject_of(tool, tool_input))):
-                return Decision.ALLOW, rule
+        compound = SHELL_ALIASES.get(tool, tool) == "run_shell" and _SHELL_META.search(subject_of(tool, tool_input))
+        if decision is Decision.ASK and self._low_enough(risk) and not compound:
+            return Decision.ALLOW, rule
         return decision, rule
 
     def _low_enough(self, risk: str | None) -> bool:
@@ -183,7 +184,7 @@ class PermissionPolicy:
             return False
         return order.index(risk) < order.index(self.auto_allow_below)
 
-    def approver(self, ask: Callable[..., bool]) -> Callable[..., bool | str]:
+    def approver(self, ask: Callable[..., bool | str]) -> Callable[..., bool | str]:
         """Adapt the policy to the Agent's approver hook; `ask(tool, input, risk=...)` handles ASK."""
 
         def approve(tool: str, tool_input: dict[str, Any], risk: str | None = None,
@@ -193,7 +194,7 @@ class PermissionPolicy:
             if decision is Decision.ALLOW:
                 return True
             if decision is Decision.DENY:
-                if rule is None and self.mode == "plan":
+                if rule is None:  # only plan mode denies without a rule
                     return ("Plan mode: changes are not allowed. Investigate with read-only tools, then present "
                             "your plan; the user will switch modes to let you carry it out.")
                 if by_taint:

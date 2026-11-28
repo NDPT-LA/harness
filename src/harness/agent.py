@@ -26,9 +26,10 @@ from __future__ import annotations
 import contextvars
 import copy
 import json
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import Any
 
 from harness import telemetry
 from harness.hooks import HookManager
@@ -39,8 +40,16 @@ from harness.sensitivity import Detector, Level
 from harness.tools.base import Tool, ToolContext, ToolRegistry
 from harness.trace import Trace
 from harness.transcript import (
-    END, PAUSE, TOOL_USE,
-    AssistantMessage, CompactionMessage, Message, ToolResult, ToolResultsMessage, Usage, UserMessage,
+    END,
+    PAUSE,
+    TOOL_USE,
+    AssistantMessage,
+    CompactionMessage,
+    Message,
+    ToolResult,
+    ToolResultsMessage,
+    Usage,
+    UserMessage,
 )
 
 if False:  # typing only
@@ -139,7 +148,7 @@ class Agent:
         on_tool: Callable[[str, dict[str, Any], str, bool], None] | None = None,
         on_route: RouteCallback | None = None,
         instructions: list[InstructionFile] | None = None,
-        session: "SessionWriter | None" = None,
+        session: SessionWriter | None = None,
         hooks: HookManager | None = None,
     ):
         self.router = provider if isinstance(provider, Router) else Router.single(provider)
@@ -219,7 +228,7 @@ class Agent:
         if self.session:
             self.session.message(m)
 
-    def restore(self, data: "SessionData") -> None:
+    def restore(self, data: SessionData) -> None:
         """Continue a saved session: its transcript and its (never lower) level."""
         self.transcript = list(data.transcript)
         if data.level > self.level:
@@ -240,7 +249,7 @@ class Agent:
         keep_from = len(self.transcript) - 1
         if isinstance(self.transcript[-1], ToolResultsMessage) and keep_from > 0:
             keep_from -= 1
-        probe = self.transcript + [UserMessage(SUMMARY_PROMPT)]
+        probe = [*self.transcript, UserMessage(SUMMARY_PROMPT)]
         tools = self._provider_tools()
         turn = provider.complete(self.system, tools, probe, None)
         summary = turn.text.strip()
@@ -434,7 +443,7 @@ class Agent:
 
         sig = hashlib.sha256(_json.dumps([call.name, call.input, result], sort_keys=True,
                                          default=str).encode()).hexdigest()
-        self._repeats = (self._repeats + [sig])[-(2 * self.config.stuck_threshold):]
+        self._repeats = ([*self._repeats, sig])[-(2 * self.config.stuck_threshold):]
         streak = 0
         for s in reversed(self._repeats):
             if s != sig:
@@ -498,7 +507,8 @@ class Agent:
         level = self._classify(task, None, 0, "user task")
         self._append(UserMessage(task, level))
         self.trace.log("user", content=task, level=str(level))
-        usage, cost, cost_known, used = Usage(), 0.0, True, []
+        usage, cost, cost_known = Usage(), 0.0, True
+        used: list[str] = []
         last_text, turns, stop_blocks = "", 0, 0
         self._files_changed = []
 

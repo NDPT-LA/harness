@@ -1,6 +1,6 @@
-from fakes import FakeClient, claude, resp, text, tool_use
+from fakes import FakeClient, claude, resp, text
 
-from harness.agent import Agent, AgentConfig, Usage
+from harness.agent import Agent, Usage
 from harness.pricing import cost_usd
 from harness.tools.builtin import Workspace, default_registry
 

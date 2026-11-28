@@ -1,5 +1,4 @@
 import pytest
-
 from fakes import FakeClient, claude, resp, text, tool_use
 
 from harness import telemetry
@@ -7,8 +6,8 @@ from harness.agent import Agent
 from harness.tools.builtin import Workspace, default_registry
 
 sdk = pytest.importorskip("opentelemetry.sdk.trace")
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter  # noqa: E402
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 
 def test_spans_nest_and_carry_no_content(tmp_path, monkeypatch):

@@ -47,7 +47,7 @@ class MCPServerConfig:
     timeout: float = 60.0
 
     @classmethod
-    def from_dict(cls, name: str, d: dict[str, Any]) -> "MCPServerConfig":
+    def from_dict(cls, name: str, d: dict[str, Any]) -> MCPServerConfig:
         unknown = set(d) - {"command", "args", "env", "cwd", "url", "level", "timeout"}
         if unknown:
             raise ValueError(f"mcp server {name!r}: unknown key(s) {sorted(unknown)}")
@@ -97,8 +97,9 @@ class MCPManager:
 
                     streams = await stack.enter_async_context(streamable_http_client(cfg.url))
                 else:
+                    assert cfg.command, "a stdio server needs a command"
                     params = StdioServerParameters(command=cfg.command, args=cfg.args, env=cfg.env, cwd=cfg.cwd)
-                    errlog = stack.enter_context(open(os.devnull, "w"))
+                    errlog = stack.enter_context(open(os.devnull, "w"))  # noqa: SIM115 - closed by the stack
                     streams = await stack.enter_async_context(stdio_client(params, errlog=errlog))
                 read, write = streams[0], streams[1]
                 session = await stack.enter_async_context(ClientSession(read, write))
@@ -116,7 +117,7 @@ class MCPManager:
                 srv.session, srv.tools, srv.stop = session, tools, asyncio.Event()
                 ready.set_result(None)
                 await srv.stop.wait()
-        except BaseException as exc:  # noqa: BLE001 - report startup failures to the caller
+        except BaseException as exc:
             if not ready.done():
                 ready.set_exception(exc)
             elif not isinstance(exc, asyncio.CancelledError):

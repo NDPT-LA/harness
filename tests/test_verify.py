@@ -1,11 +1,10 @@
+import pytest
 from fakes import FakeClient, claude, resp, text, tool_use
 
 from harness.agent import Agent, AgentConfig
 from harness.hooks import HookManager, HookResult
 from harness.tools.builtin import Workspace, default_registry
 from harness.verify import check_gate, from_config
-
-import pytest
 
 BROKEN = "def add(a, b):\n    return a - b\n"
 FIXED = "def add(a, b):\n    return a + b\n"

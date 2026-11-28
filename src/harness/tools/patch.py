@@ -53,7 +53,8 @@ def parse(patch: str) -> list[FileOp]:
     cur: FileOp | None = None
     hunk: Hunk | None = None
     for ln in lines:
-        for prefix, kind in (("*** Update File: ", "update"), ("*** Add File: ", "add"), ("*** Delete File: ", "delete")):
+        ops_by_prefix = (("*** Update File: ", "update"), ("*** Add File: ", "add"), ("*** Delete File: ", "delete"))
+        for prefix, kind in ops_by_prefix:
             if ln.startswith(prefix):
                 cur, hunk = FileOp(kind, ln[len(prefix):].strip()), None
                 ops.append(cur)
@@ -165,7 +166,8 @@ def apply_patch_tool(workspace) -> Tool:
             else:
                 if not path.is_file():
                     raise ToolError(f"patch: cannot update {op.path}: no such file (use Add File)")
-                current = planned[str(path)] if planned.get(str(path)) is not None else path.read_text()
+                pending = planned.get(str(path))
+                current = pending if pending is not None else path.read_text()
                 new, n = apply_hunks(current, op.hunks, op.path)
                 notes += n
                 if op.move_to:

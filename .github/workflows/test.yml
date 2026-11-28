@@ -25,6 +25,8 @@ jobs:
       - run: brew install ripgrep
         if: runner.os == 'macOS'
       - run: uv sync --all-extras
+      - run: uv run ruff check src tests
+      - run: uv run mypy src
       # Offline suite: scripted fake clients, no model calls. It also checks
       # that every eval task fails untouched and passes with its solution.
       - run: uv run pytest -q -rs

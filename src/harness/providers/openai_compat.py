@@ -12,13 +12,23 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from harness import text_tools
 from harness.providers.base import DeltaCallback
 from harness.sensitivity import Level
-from harness import text_tools
 from harness.tools.base import Tool
 from harness.transcript import (
-    END, MAX_TOKENS, REFUSAL, TOOL_USE,
-    AssistantMessage, Message, ToolCall, ToolResultsMessage, Turn, Usage, UserMessage, effective_view,
+    END,
+    MAX_TOKENS,
+    REFUSAL,
+    TOOL_USE,
+    AssistantMessage,
+    Message,
+    ToolCall,
+    ToolResultsMessage,
+    Turn,
+    Usage,
+    UserMessage,
+    effective_view,
 )
 
 
@@ -194,7 +204,7 @@ class OpenAICompatProvider:
     @staticmethod
     def _consume_stream(stream: Any, on_delta: DeltaCallback | None):
         text_parts: list[str] = []
-        calls: dict[int, dict[str, str]] = {}
+        calls: dict[int, dict[str, Any]] = {}
         finish = None
         usage = Usage()
         for chunk in stream:
@@ -214,7 +224,7 @@ class OpenAICompatProvider:
                 if on_delta:
                     on_delta("text", delta.content)
             for tc in delta.tool_calls or []:
-                slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": "", "extra": {}})
+                slot: dict[str, Any] = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": "", "extra": {}})
                 slot["extra"].update(_extras(tc))
                 if tc.id:
                     slot["id"] = tc.id

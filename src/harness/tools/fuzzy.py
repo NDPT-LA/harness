@@ -93,7 +93,7 @@ def reindent_lines(new: list[str], m: Match) -> list[str]:
 def needs_reindent(m: Match) -> bool:
     return m.how == "indentation" and (m.indent_from != m.indent_to or (
         m.old is not None and m.actual is not None
-        and any(_indent(a) != _indent(b) for a, b in zip(m.old, m.actual) if a.strip())))
+        and any(_indent(a) != _indent(b) for a, b in zip(m.old, m.actual, strict=False) if a.strip())))
 
 
 def fuzzy_replace(text: str, old: str, new: str) -> tuple[str, Match] | tuple[None, int]:

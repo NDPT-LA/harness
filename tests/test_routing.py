@@ -1,10 +1,11 @@
 import pytest
+
 """Sensitivity detection, routing, and provider switching mid-conversation."""
 
 import json
 from types import SimpleNamespace as NS
 
-from fakes import FakeClient, claude, resp, text, tool_use
+from fakes import FakeClient, claude, resp, tool_use
 
 from harness.agent import Agent, AgentConfig
 from harness.config import load_config

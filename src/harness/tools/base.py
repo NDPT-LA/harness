@@ -11,8 +11,9 @@ it can correct itself - instead of crashing the loop.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -46,7 +47,7 @@ class Tool:
     name: str
     description: str
     input_model: type[BaseModel] | None
-    fn: Callable[[Any], str]
+    fn: Callable[..., Any]  # (args) or (args, ctx) -> str | ToolOutcome
     # Tools that change the world (write files, run commands) need approval.
     requires_approval: bool = False
     # Anthropic-defined tools (e.g. memory) send a fixed type instead of a
@@ -72,6 +73,7 @@ class Tool:
         """
         if self.json_schema is not None:
             return {"name": self.name, "description": self.description, "input_schema": self.json_schema}
+        assert self.input_model is not None, f"tool {self.name} has neither input_model nor json_schema"
         schema = self.input_model.model_json_schema()
         schema.pop("title", None)
         schema["additionalProperties"] = False
@@ -115,6 +117,7 @@ class ToolRegistry:
             args = raw_input
         else:
             try:
+                assert tool.input_model is not None
                 args = tool.input_model.model_validate(raw_input)
             except ValidationError as exc:
                 return ToolOutcome(f"Invalid input for {name}: {exc}", is_error=True)

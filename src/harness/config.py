@@ -89,7 +89,7 @@ def build_provider(pid: str, spec: dict[str, Any], redactor: Redactor | None = N
     if quality is not None:
         if not 0 <= float(quality) <= 1:
             raise ValueError(f"provider {pid!r}: quality must be between 0 and 1 (e.g. an eval pass rate)")
-        provider.quality = float(quality)
+        provider.quality = float(quality)  # type: ignore[attr-defined]
     if spec.get("redact"):
         provider = RedactingProvider(provider, redactor or Redactor(),
                                      Level.parse(spec.get("redact_max", "confidential")))
@@ -110,7 +110,8 @@ def _build_raw_provider(pid: str, spec: dict[str, Any]) -> Provider:
         import anthropic
 
         key = os.environ.get(spec["api_key_env"]) if "api_key_env" in spec else None
-        client = anthropic.Anthropic(**({"api_key": key} if key else {}), **_client_opts(spec))
+        opts: dict[str, Any] = {**({"api_key": key} if key else {}), **_client_opts(spec)}
+        client = anthropic.Anthropic(**opts)
         return AnthropicProvider(client.beta.messages, AnthropicConfig(**_dataclass_kwargs(AnthropicConfig, spec)),
                                  id=pid, clearance=clearance)
 
@@ -124,8 +125,8 @@ def _build_raw_provider(pid: str, spec: dict[str, Any]) -> Provider:
             key = os.environ.get(spec["api_key_env"])
             if not key:
                 raise ValueError(f"provider {pid!r}: set the {spec['api_key_env']} environment variable")
-        client = openai.OpenAI(api_key=key or "none", **_client_opts(spec))
-        return OpenAICompatProvider(client, OpenAIConfig(**_dataclass_kwargs(OpenAIConfig, spec)),
+        oa_client = openai.OpenAI(api_key=key or "none", **_client_opts(spec))
+        return OpenAICompatProvider(oa_client, OpenAIConfig(**_dataclass_kwargs(OpenAIConfig, spec)),
                                     id=pid, clearance=clearance)
 
     raise ValueError(f"provider {pid!r}: unknown type {kind!r} (anthropic | openai)")

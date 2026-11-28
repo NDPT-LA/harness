@@ -74,24 +74,26 @@ class LspClient:
     # -- framing ---------------------------------------------------------------
     def _send(self, msg: dict) -> None:
         body = json.dumps(msg).encode()
+        assert self.proc.stdin is not None
         with self._lock:
             self.proc.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
             self.proc.stdin.flush()
 
     def _read(self) -> None:
         out = self.proc.stdout
+        assert out is not None
         while True:
-            headers = {}
+            headers: dict[str, str] = {}
             while True:
-                line = out.readline()
-                if not line:
+                raw = out.readline()
+                if not raw:
                     return
-                line = line.decode("ascii", "replace").strip()
+                line = raw.decode("ascii", "replace").strip()
                 if not line:
                     break
                 k, _, v = line.partition(":")
                 headers[k.lower()] = v.strip()
-            body = out.read(int(headers.get("content-length", 0)))
+            body = out.read(int(headers.get("content-length", "0")))
             try:
                 msg = json.loads(body)
             except ValueError:

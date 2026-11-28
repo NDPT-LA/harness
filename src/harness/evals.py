@@ -36,9 +36,10 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from harness.agent import Agent
 
@@ -220,7 +221,7 @@ def run_trial(task: EvalTask, trial: int, make_agent: AgentFactory, out_dir: Pat
         seconds = time.time() - start
         passed, reasons, check_out = grade(task, ws, final, stop)
         if task.timeout_s is not None and seconds > task.timeout_s:
-            passed, reasons = False, reasons + [f"took {seconds:.0f}s > {task.timeout_s}s"]
+            passed, reasons = False, [*reasons, f"took {seconds:.0f}s > {task.timeout_s}s"]
         return TrialResult(task.name, trial, passed, reasons, stop, turns, calls["n"], calls["err"],
                            in_tok, out_tok, cost, round(seconds, 1), level, providers,
                            final[:2000], check_out, n_attempts)
@@ -278,8 +279,8 @@ def summarize(results: list[TrialResult], meta: dict[str, Any] | None = None) ->
     passed = sum(r.passed for r in results)
     tasks_any = sum(any(r.passed for r in rs) for rs in by_task.values())
     tasks_all = sum(all(r.passed for r in rs) for rs in by_task.values())
-    costs = [r.cost_usd for r in results]
-    cost = f"${sum(costs):.4f}" if all(c is not None for c in costs) else "unknown"
+    known = [r.cost_usd for r in results if r.cost_usd is not None]
+    cost = f"${sum(known):.4f}" if len(known) == len(results) else "unknown"
     lines += ["", f"**pass rate {passed}/{total} ({100 * passed / max(total, 1):.0f}%)**  ·  "
                   f"tasks solved at least once (pass@k) {tasks_any}/{len(by_task)}  ·  "
                   f"solved every time (pass^k) {tasks_all}/{len(by_task)}  ·  "

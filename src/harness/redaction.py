@@ -27,7 +27,14 @@ from typing import Any
 
 from harness.sensitivity import Detector, Level
 from harness.transcript import (
-    AssistantMessage, CompactionMessage, Message, ToolCall, ToolResult, ToolResultsMessage, Turn, UserMessage,
+    AssistantMessage,
+    CompactionMessage,
+    Message,
+    ToolCall,
+    ToolResult,
+    ToolResultsMessage,
+    Turn,
+    UserMessage,
 )
 
 _PLACEHOLDER = re.compile(r"<([A-Z_]+)_(\d+)>")

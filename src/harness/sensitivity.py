@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import PurePosixPath
@@ -30,7 +31,7 @@ class Level(IntEnum):
     RESTRICTED = 3
 
     @classmethod
-    def parse(cls, value: "str | int | Level") -> "Level":
+    def parse(cls, value: str | int | Level) -> Level:
         if isinstance(value, Level):
             return value
         if isinstance(value, int):
@@ -46,7 +47,7 @@ class ContentRule:
     name: str
     pattern: re.Pattern[str]
     level: Level
-    check: "callable | None" = None  # extra validation on the match (e.g. Luhn)
+    check: Callable[[str], bool] | None = None  # extra validation on the match (e.g. Luhn)
 
 
 def _luhn_ok(match: str) -> bool:

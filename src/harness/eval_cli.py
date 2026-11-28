@@ -24,16 +24,19 @@ from harness.dotenv import load_dotenv
 from harness.evals import EvalTask, compare, load_tasks, run_suite, summarize
 from harness.hooks import HookManager
 from harness.instructions import load_instructions
-from harness.lessons import LessonBook, attach as attach_lessons
+from harness.lessons import LessonBook
+from harness.lessons import attach as attach_lessons
 from harness.permissions import PermissionPolicy
-from harness.secretguard import install as install_secret_guard
-from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
+from harness.repomap import as_instruction as repomap_instruction
+from harness.repomap import repo_map_tool
 from harness.review import ReviewGate
+from harness.secretguard import install as install_secret_guard
 from harness.semantic import from_config as semantic_tool
 from harness.subagents import delegate_tool
 from harness.tools.base import ToolRegistry
 from harness.tools.builtin import Workspace, default_registry, make_shell, resolve_sandbox
-from harness.tools.todo import TodoList, install as install_todo, todo_tool
+from harness.tools.todo import TodoList, todo_tool
+from harness.tools.todo import install as install_todo
 from harness.trace import Trace
 from harness.verify import check_gate
 
@@ -62,6 +65,7 @@ def _replay(args) -> None:
     from harness.instructions import render_instructions
     from harness.replay import assistant_turns, describe, pick_provider, point
     from harness.sessions import SessionStore
+    from harness.transcript import AssistantMessage
 
     store = SessionStore(args.sessions)
     sid = args.session
@@ -76,6 +80,7 @@ def _replay(args) -> None:
         print(f"session {sid}: {len(turns)} assistant turn(s), level {data.level}")
         for n, i in enumerate(turns, 1):
             m = data.transcript[i]
+            assert isinstance(m, AssistantMessage)
             print(f"  {n:>3}  {describe(m.text, m.tool_calls).splitlines()[0][:110]}")
         return
     load_dotenv(args.env_file)
@@ -153,8 +158,10 @@ def main() -> None:
     run.add_argument("--verify", metavar="CMD",
                      help='Test gate: run CMD before the agent may finish (e.g. "python -m pytest -q").')
     run.add_argument("--todo", action="store_true", help="Give the agent the todo_write plan tool and its gate.")
-    run.add_argument("--review", action="store_true", help="A reviewer agent checks the diff before the agent may finish.")
-    run.add_argument("--repo-map", action="store_true", help="Put a repo map in the system prompt and add the repo_map tool.")
+    run.add_argument("--review", action="store_true",
+                     help="A reviewer agent checks the diff before the agent may finish.")
+    run.add_argument("--repo-map", action="store_true",
+                     help="Put a repo map in the system prompt and add the repo_map tool.")
     run.add_argument("--offload", type=int, metavar="CHARS",
                      help="Keep head+tail of tool results over CHARS; the rest via read_output.")
     run.add_argument("--semantic", metavar="MODEL", nargs="?", const="bge-m3",
@@ -227,7 +234,10 @@ def main() -> None:
     out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
-            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map, "offload": args.offload, "semantic": args.semantic, "lessons": args.lessons, "secret_guard": not args.no_secret_guard, "diagnostics": args.diagnostics,
+            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts,
+            "todo": args.todo, "review": args.review, "repo_map": args.repo_map, "offload": args.offload,
+            "semantic": args.semantic, "lessons": args.lessons, "secret_guard": not args.no_secret_guard,
+            "diagnostics": args.diagnostics,
             "system": args.system or "built-in",
             "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
     args.sandbox = resolve_sandbox(args.sandbox)
@@ -267,7 +277,9 @@ def main() -> None:
                                     on_verdict=lambda ok, v: trace.log("review", approved=ok, verdict=v[:2000]))
                 review.install(hooks)
             if args.semantic:
-                tools.register(semantic_tool({"enabled": True, "model": args.semantic}, Workspace(ws)))
+                sem = semantic_tool({"enabled": True, "model": args.semantic}, Workspace(ws))
+                if sem:
+                    tools.register(sem)
             extra = []
             if args.repo_map:
                 tools.register(repo_map_tool(Workspace(ws)))
@@ -288,7 +300,8 @@ def main() -> None:
     def report(r) -> None:
         mark = "PASS" if r.passed else "FAIL"
         why = "" if r.passed else "  " + "; ".join(r.reasons)[:100]
-        print(f"  {mark}  {r.task:28} #{r.trial}  attempts={r.attempts} turns={r.turns:<3} tools={r.tool_calls:<3} {r.seconds:>5.0f}s{why}")
+        print(f"  {mark}  {r.task:28} #{r.trial}  attempts={r.attempts} turns={r.turns:<3} "
+              f"tools={r.tool_calls:<3} {r.seconds:>5.0f}s{why}")
 
     if args.attempts > 1 and not args.verify:
         raise SystemExit("--attempts needs --verify (the check that picks the attempt to keep)")

@@ -1,6 +1,6 @@
 from fakes import FakeClient, claude, resp, text
 
-from harness.agent import Agent, AgentConfig
+from harness.agent import Agent
 from harness.tools.builtin import Workspace, default_registry
 
 

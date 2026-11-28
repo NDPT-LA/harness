@@ -15,8 +15,19 @@ from harness.providers.base import DeltaCallback
 from harness.sensitivity import Level
 from harness.tools.base import Tool
 from harness.transcript import (
-    END, MAX_TOKENS, PAUSE, REFUSAL, TOOL_USE,
-    AssistantMessage, Message, ToolCall, ToolResultsMessage, Turn, Usage, UserMessage, effective_view,
+    END,
+    MAX_TOKENS,
+    PAUSE,
+    REFUSAL,
+    TOOL_USE,
+    AssistantMessage,
+    Message,
+    ToolCall,
+    ToolResultsMessage,
+    Turn,
+    Usage,
+    UserMessage,
+    effective_view,
 )
 
 _STOP = {
@@ -84,7 +95,8 @@ class AnthropicProvider:
             elif isinstance(m, ToolResultsMessage):
                 content = []
                 for r in m.results:
-                    block = {"type": "tool_result", "tool_use_id": r.tool_call_id, "content": r.content}
+                    block: dict[str, Any] = {"type": "tool_result", "tool_use_id": r.tool_call_id,
+                                             "content": r.content}
                     if r.is_error:
                         block["is_error"] = True
                     content.append(block)

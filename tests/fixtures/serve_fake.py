@@ -6,11 +6,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))  # tests/ for fakes
 
-from fakes import FakeClient, claude, resp, text, tool_use  # noqa: E402
+from fakes import FakeClient, claude, resp, text, tool_use
 
-from harness.agent import Agent  # noqa: E402
-from harness.serve import Service, mcp_server  # noqa: E402
-from harness.tools.builtin import Workspace, default_registry  # noqa: E402
+from harness.agent import Agent
+from harness.serve import Service, mcp_server
+from harness.tools.builtin import Workspace, default_registry
 
 ws = Path(tempfile.mkdtemp())
 (ws / "a.txt").write_text("hello")

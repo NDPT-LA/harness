@@ -182,7 +182,7 @@ class SemanticIndex:
         scored = []
         for rel, meta in self.files.items():
             for s, e, v in meta["chunks"]:
-                scored.append((sum(a * b for a, b in zip(q, v)), Chunk(rel, s, e, v)))
+                scored.append((sum(a * b for a, b in zip(q, v, strict=False)), Chunk(rel, s, e, v)))
         scored.sort(key=lambda x: -x[0])
         return scored[:k]
 

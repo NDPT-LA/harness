@@ -18,8 +18,9 @@ the task (captured by a PreToolUse hook), so it works without git.
 from __future__ import annotations
 
 import difflib
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from harness.agent import Agent, AgentConfig
 from harness.hooks import HookEvent, HookManager, HookResult

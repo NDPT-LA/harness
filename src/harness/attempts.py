@@ -22,9 +22,10 @@ import filecmp
 import re
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from harness.agent import Agent, RunResult
 from harness.tools.builtin import ShellRunner
@@ -140,5 +141,6 @@ def merged_usage(attempts: list[Attempt]) -> dict[str, Any]:
     inp = sum(a.result.usage.input_tokens + a.result.usage.cache_read_input_tokens for a in attempts if a.result)
     outp = sum(a.result.usage.output_tokens for a in attempts if a.result)
     costs = [a.result.cost_usd for a in attempts if a.result]
-    cost = sum(costs) if costs and all(c is not None for c in costs) else None
+    known = [c for c in costs if c is not None]
+    cost = sum(known) if costs and len(known) == len(costs) else None
     return {"turns": turns, "input_tokens": inp, "output_tokens": outp, "cost_usd": cost}

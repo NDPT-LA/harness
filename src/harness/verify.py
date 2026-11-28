@@ -17,8 +17,9 @@ It only proves what the checks cover: a weak test suite passes a wrong fix.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from harness.hooks import HookEvent, HookResult
 from harness.tools.builtin import LocalShell, ShellRunner, scrubbed_env

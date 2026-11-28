@@ -9,33 +9,36 @@ from pathlib import Path
 from typing import Any
 
 from harness.agent import Agent, AgentConfig
+from harness.attempts import best_of
+from harness.checkpoints import MUTATING_TOOLS, Checkpointer
 from harness.config import load_config
 from harness.diagnostics import from_config as diagnostics_from_config
 from harness.dotenv import load_dotenv
-from harness.checkpoints import MUTATING_TOOLS, Checkpointer
-from harness.attempts import best_of
 from harness.hooks import HookManager
-from harness.verify import from_config as verify_gate
 from harness.instructions import load_instructions
-from harness.lessons import LessonBook, attach as attach_lessons
+from harness.lessons import LessonBook
+from harness.lessons import attach as attach_lessons
 from harness.mcp_client import load_mcp
-from harness.secretguard import install as install_secret_guard
 from harness.netproxy import EgressProxy
-from harness.skills import discover_skills, skill_tool, skills_index
-from harness.repomap import as_instruction as repomap_instruction, repo_map_tool
-from harness.review import ReviewGate
-from harness.semantic import from_config as semantic_tool
-from harness.sessions import SessionStore
 from harness.permissions import PermissionPolicy
+from harness.repomap import as_instruction as repomap_instruction
+from harness.repomap import repo_map_tool
+from harness.review import ReviewGate
+from harness.secretguard import install as install_secret_guard
+from harness.semantic import from_config as semantic_tool
 from harness.sensitivity import Level
+from harness.sessions import SessionStore
+from harness.skills import discover_skills, skill_tool, skills_index
 from harness.subagents import ChangeStore, UsageSink, apply_changes_tool, delegate_edit_tool, delegate_tool
+from harness.telemetry import setup as telemetry_setup
+from harness.tools.background import BackgroundManager, register_background_tools
 from harness.tools.base import ToolRegistry
 from harness.tools.builtin import Workspace, default_registry, make_shell, resolve_sandbox
 from harness.tools.memory import MemoryStore, memory_tool
-from harness.tools.background import BackgroundManager, register_background_tools
-from harness.tools.todo import TodoList, install as install_todo, todo_tool
-from harness.telemetry import setup as telemetry_setup
+from harness.tools.todo import TodoList, todo_tool
+from harness.tools.todo import install as install_todo
 from harness.trace import Trace
+from harness.verify import from_config as verify_gate
 
 DIM, BOLD, RESET = "\033[2m", "\033[1m", "\033[0m"
 _state = {"kind": "", "speaker": "assistant"}
@@ -268,7 +271,8 @@ def main() -> None:
         print("loaded project instructions (AGENTS.md)")
     hooks.fire("SessionStart")
     print(f"mode: {policy.mode}  checkpoints: {'on' if checkpointer else 'off'}")
-    print("commands: /mode [default|auto-edit|plan|yolo]  /checkpoints  /restore N  /best N task  /tokens  /level  Ctrl-D quits")
+    print("commands: /mode [default|auto-edit|plan|yolo]  /checkpoints  /restore N  /best N task  /tokens  /level  "
+          "Ctrl-C interrupts  Ctrl-D quits")
     verify_cmd = cfg.raw.get("verify", {}).get("command")
 
     def make_attempt(ws: Path, i: int) -> Agent:

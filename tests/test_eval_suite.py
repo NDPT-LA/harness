@@ -3,7 +3,6 @@
 from pathlib import Path
 
 import pytest
-
 from fakes import FakeClient, claude, resp, text, tool_use
 
 from harness.agent import Agent
@@ -20,7 +19,7 @@ def test_task_discriminates(task):
 
 def test_runner_and_compare(tmp_path):
     task = next(t for t in TASKS if t.name == "fix-off-by-one")
-    fixed = open(task.dir / "solution" / "mathx.py").read()
+    fixed = (task.dir / "solution" / "mathx.py").read_text()
 
     def make(script):
         def factory(ws, _task, trace):

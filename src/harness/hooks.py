@@ -33,9 +33,10 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")
 
@@ -83,7 +84,7 @@ class HookManager:
         if event not in EVENTS:
             raise ValueError(f"unknown hook event {event!r}; choose from {', '.join(EVENTS)}")
         rx = re.compile(f"^(?:{matcher})$") if matcher and matcher != "*" else None
-        self._hooks.append(_Hook(event, fn, rx, name or getattr(fn, "__name__", "hook")))
+        self._hooks.append(_Hook(event, fn, rx, name or str(getattr(fn, "__name__", "hook"))))
 
     def register_command(self, event: str, command: str, matcher: str | None = None, timeout: int = 60) -> None:
         def run(ev: HookEvent) -> HookResult | None:
@@ -103,7 +104,7 @@ class HookManager:
         self.register(event, run, matcher, name=command)
 
     @classmethod
-    def from_config(cls, section: dict[str, Any], cwd: Path | None = None) -> "HookManager":
+    def from_config(cls, section: dict[str, Any], cwd: Path | None = None) -> HookManager:
         mgr = cls(cwd=cwd)
         for event, entries in section.items():
             for e in entries:
@@ -121,7 +122,7 @@ class HookManager:
         """Run matching hooks in order. The first block wins; contexts are joined."""
         ev = HookEvent(event=event, session_id=self.session_id,
                        cwd=str(self.cwd) if self.cwd else None, **data)
-        contexts = []
+        contexts: list[str] = []
         for h in self._hooks:
             if h.event != event:
                 continue

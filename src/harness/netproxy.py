@@ -24,8 +24,8 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 from urllib.parse import urlsplit
 
 
@@ -55,7 +55,7 @@ class EgressProxy:
         self._ready = threading.Event()
 
     # -- lifecycle -----------------------------------------------------------
-    def start(self) -> "EgressProxy":
+    def start(self) -> EgressProxy:
         threading.Thread(target=self._serve, name="harness-egress-proxy", daemon=True).start()
         if not self._ready.wait(5):
             raise RuntimeError("egress proxy did not start")
@@ -97,7 +97,7 @@ class EgressProxy:
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 30)
-        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+        except (TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             writer.close()
             return
         request_line = head.split(b"\r\n", 1)[0].decode("latin-1")
@@ -123,7 +123,7 @@ class EgressProxy:
             return
         try:
             up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(host, port), 15)
-        except (OSError, asyncio.TimeoutError):
+        except (TimeoutError, OSError):
             writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
             await writer.drain()
             writer.close()

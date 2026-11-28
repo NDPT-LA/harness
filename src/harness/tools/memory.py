@@ -12,7 +12,7 @@ import json
 import shutil
 import threading
 from pathlib import Path
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, RootModel
 
@@ -59,7 +59,7 @@ class Rename(BaseModel):
 
 
 class MemoryCommand(RootModel):
-    root: Annotated[Union[View, Create, StrReplace, Insert, Delete, Rename], Field(discriminator="command")]
+    root: Annotated[View | Create | StrReplace | Insert | Delete | Rename, Field(discriminator="command")]
 
 
 LEVELS_FILE = ".levels.json"
@@ -108,7 +108,7 @@ class MemoryStore:
                 levels[self._key(rename_to) + k[len(prefix):]] = v
         self._save_levels(levels)
 
-    def run(self, cmd: "MemoryCommand", level: int = 0) -> ToolOutcome:
+    def run(self, cmd: MemoryCommand, level: int = 0) -> ToolOutcome:
         with self._lock:
             c = cmd.root
             text = self.execute(cmd)

@@ -1,16 +1,15 @@
 """Session persistence, resume, and client-side compaction."""
 
-import json
 
 from fakes import FakeClient, claude, resp, text, tool_use
 from test_routing import FakeOpenAI, local_provider
 
-from harness.agent import Agent, AgentConfig
+from harness.agent import Agent
 from harness.providers.openai_compat import OpenAICompatProvider, OpenAIConfig
 from harness.sensitivity import Level
 from harness.sessions import SessionStore
 from harness.tools.builtin import Workspace, default_registry
-from harness.transcript import CompactionMessage, UserMessage, AssistantMessage, effective_view
+from harness.transcript import AssistantMessage, CompactionMessage, UserMessage, effective_view
 
 
 def test_session_round_trip_and_resume(tmp_path):

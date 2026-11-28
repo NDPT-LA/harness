@@ -1,5 +1,4 @@
 import pytest
-
 from fakes import FakeClient, claude, resp, text, tool_use
 
 from harness.agent import Agent

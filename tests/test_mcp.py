@@ -2,8 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
-
-from fakes import FakeClient, claude, resp, text, tool_use
+from fakes import FakeClient, claude, resp, tool_use
 
 from harness.agent import Agent
 from harness.mcp_client import MCPServerConfig, load_mcp

@@ -21,7 +21,7 @@ SUB = [resp("tool_use", tool_use("s1", "edit_file", {"path": "a.py", "old_string
 
 def test_changes_stay_in_the_copy_until_applied(tmp_path):
     (tmp_path / "a.py").write_text("x = 1\n")
-    lead, client, store = make(tmp_path, [
+    lead, client, _store = make(tmp_path, [
         resp("tool_use", tool_use("t1", "delegate_edit", {"task": "set x to 2"})),
         resp("tool_use", tool_use("t2", "apply_changes", {"id": "changes_1"})),
         resp("end_turn", text("done")),

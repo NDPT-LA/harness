@@ -62,7 +62,7 @@ class Router:
             raise ValueError("routing strategy must be 'preference' or 'cost'")
 
     @classmethod
-    def single(cls, provider: Provider) -> "Router":
+    def single(cls, provider: Provider) -> Router:
         return cls([provider])
 
     def get(self, provider_id: str) -> Provider:
