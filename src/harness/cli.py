@@ -10,6 +10,7 @@ from typing import Any
 
 from harness.agent import Agent, AgentConfig
 from harness.config import load_config
+from harness.diagnostics import from_config as diagnostics_from_config
 from harness.dotenv import load_dotenv
 from harness.checkpoints import MUTATING_TOOLS, Checkpointer
 from harness.attempts import best_of
@@ -184,6 +185,13 @@ def main() -> None:
     hooks.on_warning = lambda msg: print(f"\n{DIM}[hook] {msg}{RESET}")
     if cfg.raw.get("secrets", {}).get("guard", True):
         install_secret_guard(hooks, cfg.detector)
+    try:
+        diagnostics = diagnostics_from_config(cfg.raw, root.resolve(),
+                                              on_error=lambda m: print(f"{BOLD}[diagnostics]{RESET} {m}"))
+    except ValueError as exc:
+        raise SystemExit(f"config error: {exc}")
+    if diagnostics:
+        diagnostics.install(hooks)
     checkpointer = None
     if cfg.raw.get("checkpoints", {}).get("enabled", True):
         checkpointer = Checkpointer(root)
@@ -310,6 +318,8 @@ def main() -> None:
     finally:
         if mcp:
             mcp.close()
+        if diagnostics:
+            diagnostics.close()
 
 
 def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink, best=None) -> None:

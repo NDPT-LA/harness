@@ -57,6 +57,8 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 ### Agent loop and context
 
 - Edits that survive imprecise models. `edit_file` falls back to a unique whitespace-tolerant match and re-indents the replacement line by line. `apply_patch` (Codex's patch format) changes several files in one call and is atomic: every hunk applies, or no file is touched.
+- Diagnostics after every edit. Built-in Python, JSON and TOML syntax checks, plus any LSP language server (pyright, typescript-language-server, gopls and others) configured per extension, so the model sees its errors in the same turn.
+- `grep` uses ripgrep when it is installed, with the same results as the built-in scan.
 - Ctrl-C stops the model and every running command (whole process groups), and leaves a valid transcript, so the conversation simply continues.
 - Background processes (`bg_start` / `bg_output` / `bg_send` / `bg_stop`) for dev servers, watchers and interactive programs. They run in a pseudo-terminal, inside the same sandbox and under the same permission rules as `run_shell`.
 - Handles every stop reason, runs parallel tool calls, and bounds the number of turns. Tool errors go back to the model as data instead of crashing the loop.
@@ -427,6 +429,7 @@ src/harness/
   offload.py          long tool results: head + tail + read_output
   semantic.py         local-embedding semantic search
   telemetry.py        OpenTelemetry spans (metadata only)
+  diagnostics.py      syntax checks and LSP diagnostics after edits
   replay.py           re-ask one turn of a saved session
   netproxy.py         egress proxy with a host allowlist
   secretguard.py      blocks copying secrets the agent has read

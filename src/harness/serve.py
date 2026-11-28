@@ -35,6 +35,7 @@ from typing import Any
 
 from harness.agent import Agent, AgentConfig
 from harness.config import load_config
+from harness.diagnostics import from_config as diagnostics_from_config
 from harness.dotenv import load_dotenv
 from harness.hooks import HookManager
 from harness.instructions import load_instructions
@@ -89,6 +90,9 @@ def build_agent(args) -> Agent:
     hooks = HookManager.from_config(cfg.raw.get("hooks", {}), cwd=root)
     if cfg.raw.get("secrets", {}).get("guard", True):
         install_secret_guard(hooks, cfg.detector)
+    diagnostics = diagnostics_from_config(cfg.raw, root)
+    if diagnostics:
+        diagnostics.install(hooks)
     gate = verify_gate(cfg.raw.get("verify", {}), root, shell)
     if gate:
         hooks.register("Stop", gate, name="verify")

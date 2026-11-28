@@ -90,6 +90,18 @@ decision = "ask"
 # pattern = "*docker *"
 # decision = "ask"
 
+# Diagnostics after every edit: built-in Python/JSON/TOML syntax checks, plus
+# any language server configured below (errors and warnings only).
+[diagnostics]
+enabled = true
+
+# [lsp.python]
+# command = ["pyright-langserver", "--stdio"]     # npm i -g pyright
+# extensions = [".py"]
+# [lsp.typescript]
+# command = ["typescript-language-server", "--stdio"]
+# extensions = [".ts", ".tsx", ".js", ".jsx"]
+
 [secrets]
 guard = true                  # block copying secrets the agent read into files, commands or MCP tools
 
