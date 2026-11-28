@@ -18,6 +18,7 @@ from harness.verify import from_config as verify_gate
 from harness.instructions import load_instructions
 from harness.mcp_client import load_mcp
 from harness.skills import discover_skills, skill_tool, skills_index
+from harness.review import ReviewGate
 from harness.sessions import SessionStore
 from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
@@ -167,6 +168,13 @@ def main() -> None:
         raise SystemExit(f"config error: {exc}")
     if gate:
         hooks.register("Stop", gate, name="verify")
+    review = None
+    if cfg.raw.get("review", {}).get("enabled", False):
+        review = ReviewGate(cfg.router, root.resolve(), cfg.detector, str(trace_path.with_suffix("")) + "-review.jsonl",
+                            max_turns=int(cfg.raw["review"].get("max_turns", 12)),
+                            on_verdict=lambda ok, v: print(f"\n{BOLD}[review] {'approved' if ok else 'revise'}{RESET}"
+                                                           f"{'' if ok else chr(10) + v[:600]}"))
+        review.install(hooks)
     if cfg.raw.get("todo", {}).get("enabled", True):
         todo = TodoList()
         tools.register(todo_tool(todo))
@@ -190,6 +198,8 @@ def main() -> None:
         session=session,
         hooks=hooks,
     )
+    if review:
+        review.lead = agent
     if resumed:
         agent.restore(resumed)
     providers = ", ".join(f"{p.id}:{p.model}({p.clearance})" for p in cfg.router.providers)

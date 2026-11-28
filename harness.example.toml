@@ -100,6 +100,12 @@ enabled = true                # snapshot files before edits/commands; /checkpoin
 # timeout = 300
 # ok_exit_codes = [0, 5]        # 5 = pytest found no tests
 
+# Review gate: a fresh reviewer agent (read-only tools) reads the request and
+# the diff before the agent may finish; REVISE sends the problems back, once per task.
+[review]
+enabled = false
+max_turns = 12
+
 # Plan tool (todo_write): a reminder after N tool calls without an update, and
 # one refusal to finish while steps are open.
 [todo]

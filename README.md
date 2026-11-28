@@ -62,6 +62,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - `AGENTS.md` project instructions. Nested files are delivered just in time, so the system prompt and the prompt cache stay stable.
 - Stuck detection for repeated identical tool calls.
 - A plan tool (`todo_write`). The open steps are re-shown just in time after several tool calls, and the agent is refused once if it tries to finish with steps still open.
+- Review gate (`[review]`). Before the agent finishes, a fresh reviewer with read-only tools compares the request with the diff and either approves it or sends back concrete problems. It catches what the tests do not cover.
 - Best of N (`/best N <task>`, `harness-eval run --attempts N`): independent attempts in separate copies of the workspace. The first one that passes the checks is kept. This turns a model that sometimes succeeds into one that usually does.
 - Test gate: when the agent has changed files, a check command (e.g. `pytest`) runs in the sandbox before it may finish. On failure, the output goes back to the model and it keeps working. Unlike an instruction in the system prompt, the model cannot skip it.
 
@@ -386,6 +387,7 @@ src/harness/
   hooks.py            lifecycle hooks
   verify.py           test gate (Stop hook)
   attempts.py         best-of-N in separate workspace copies
+  review.py           reviewer agent as a Stop gate
   mcp_client.py       MCP servers as tools
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool
