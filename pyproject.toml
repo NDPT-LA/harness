@@ -39,6 +39,7 @@ Issues = "https://github.com/NDPT-LA/harness/issues"
 harness = "harness.cli:main"
 harness-eval = "harness.eval_cli:main"
 harness-serve = "harness.serve:main"
+harness-acp = "harness.acp:main"
 
 [dependency-groups]
 dev = [

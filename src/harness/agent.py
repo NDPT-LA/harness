@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextvars
 import copy
 import json
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -173,6 +174,8 @@ class Agent:
         # a command's output, an MCP result). Never cleared within a session:
         # injected instructions may act many turns later.
         self.tainted_by: str | None = None
+        # cancel() from another thread (a TUI's Esc, an editor's session/cancel)
+        self._cancel = threading.Event()
         self.detector = detector or Detector()
         self.trace = trace or Trace(None)
         self.on_delta = on_delta
@@ -466,10 +469,13 @@ class Agent:
         """Run one user task to completion. Call again to continue the conversation."""
         with telemetry.span("invoke_agent harness", {"gen_ai.operation.name": "invoke_agent",
                                                      "gen_ai.agent.name": "harness"}) as sp:
+            self._cancel.clear()
             try:
                 r = self._run(task)
             except KeyboardInterrupt:
                 r = self._interrupted()
+            finally:
+                self._cancel.clear()
             u = r.usage
             sp.set_attributes({"harness.stop_reason": r.stop_reason, "harness.turns": r.turns,
                                "harness.level": str(r.level), "harness.providers": ",".join(r.providers_used),
@@ -478,6 +484,19 @@ class Agent:
             if r.cost_usd is not None:
                 sp.set_attribute("harness.cost_usd", r.cost_usd)
             return r
+
+    def cancel(self) -> None:
+        """Stop the running task from another thread: the model stream is cut
+        at the next chunk, running commands are killed, and run() returns
+        stop_reason 'interrupted' with a valid transcript."""
+        from harness.tools.builtin import kill_running
+
+        self._cancel.set()
+        kill_running()
+
+    def _check_cancel(self) -> None:
+        if self._cancel.is_set():
+            raise KeyboardInterrupt
 
     def _interrupted(self) -> RunResult:
         """Ctrl-C: stop running commands and leave a valid transcript - every
@@ -493,6 +512,11 @@ class Agent:
                                   "check the state of files you were changing.")
         self.trace.log("interrupted")
         return RunResult("", "interrupted", 0, Usage(), None, self.level)
+
+    def _delta_with_cancel(self, kind: str, chunk: str) -> None:
+        self._check_cancel()  # raising inside the stream aborts the request
+        if self.on_delta:
+            self.on_delta(kind, chunk)
 
     def _run(self, task: str) -> RunResult:
         if self.pending_notes:
@@ -520,6 +544,7 @@ class Agent:
                              unresolved)
 
         while turns < self.config.max_turns:
+            self._check_cancel()
             try:
                 provider = self._select_provider()
             except NoProviderCleared as exc:
@@ -541,7 +566,7 @@ class Agent:
             with telemetry.span(f"chat {provider.model}", {
                     "gen_ai.operation.name": "chat", "gen_ai.provider.name": provider.id,
                     "gen_ai.request.model": provider.model, "harness.level": str(self.level)}) as sp:
-                turn = provider.complete(self.system, tools, self.transcript, self.on_delta)
+                turn = provider.complete(self.system, tools, self.transcript, self._delta_with_cancel)
                 sp.set_attributes({"gen_ai.usage.input_tokens": turn.usage.input_tokens,
                                    "gen_ai.usage.output_tokens": turn.usage.output_tokens,
                                    "gen_ai.response.finish_reasons": [turn.stop],
@@ -560,7 +585,9 @@ class Agent:
                 last_text = turn.text
 
             if turn.stop == TOOL_USE and turn.tool_calls:
+                self._check_cancel()  # cancelled while the reply streamed: do not start its tools
                 self._append(self._run_tools(turn.tool_calls))
+                self._check_cancel()
                 if self.stuck:
                     self.trace.log("stuck", turns=turns)
                     return result("stuck")

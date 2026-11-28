@@ -75,7 +75,8 @@ class Service:
         return "new conversation started"
 
 
-def build_agent(args) -> Agent:
+def build_agent(args, ask=None) -> Agent:
+    """`ask(tool, input, **kw)` answers what the policy would ASK about (default: refuse)."""
     cfg = load_config(args.config)
     if args.provider:
         cfg.router.get(args.provider)
@@ -104,7 +105,7 @@ def build_agent(args) -> Agent:
         install_todo(hooks, todo)
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     trace = Path("runs") / f"serve-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
-    return Agent(cfg.router, tools, AgentConfig(floor=cfg.floor), approver=policy.approver(refuse),
+    return Agent(cfg.router, tools, AgentConfig(floor=cfg.floor), approver=policy.approver(ask or refuse),
                  detector=cfg.detector, trace=Trace(trace), hooks=hooks, instructions=load_instructions(root))
 
 

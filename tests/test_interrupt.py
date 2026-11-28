@@ -39,3 +39,19 @@ def test_run_shell_still_reports_exit_codes(tmp_path):
     tools = default_registry(Workspace(tmp_path), LocalShell())
     out = tools.run("run_shell", {"command": "echo hi; exit 3"})
     assert "exit_code=3" in out.content and "hi" in out.content
+
+
+def test_cancel_from_another_thread_stops_a_long_command(tmp_path):
+    import threading
+
+    client = FakeClient(resp("tool_use", tool_use("t1", "run_shell", {"command": "sleep 30", "timeout_s": 60})),
+                        resp("end_turn", text("never")))
+    agent = Agent(claude(client), default_registry(Workspace(tmp_path), LocalShell()))
+    threading.Timer(0.5, agent.cancel).start()
+    start = time.time()
+    r = agent.run("wait")
+    assert r.stop_reason == "interrupted" and time.time() - start < 10
+    assert agent.transcript[-1].results[0].tool_call_id == "t1"
+    # the flag does not leak into the next task
+    client.responses.insert(0, resp("end_turn", text("ok")))
+    assert agent.run("again").stop_reason == "end_turn"

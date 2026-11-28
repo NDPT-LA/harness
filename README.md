@@ -98,6 +98,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 - OpenTelemetry spans (`[telemetry]`, extra `otel`) for tasks, model requests and tool calls, using the GenAI semantic conventions. They carry metadata only (model, tokens, tool names, sensitivity level) and never content.
 - Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
+- Editor integration over the Agent Client Protocol (`harness-acp`, ACP v1). Zed and other ACP clients show the chat, diffs and Allow/Reject buttons, while routing, the sandbox and the policy stay in the harness. Permission requests carry a real diff, plans come from `todo_write`, and cancelling stops the running commands.
 - Server mode (`harness-serve`). The harness runs as an MCP server over stdio (`run_task`, `reset`), so an IDE or another agent can call it, or as an HTTP JSON service on localhost with a bearer token. Calls that would need approval are refused, and every other safeguard still applies.
 - Turn replay (`harness-eval replay <session> --turn N --provider P`). It re-asks one turn of a saved session with another model or system prompt, or with `--dry` shows the exact (masked) request. Nothing is executed, and the session's sensitivity level still limits which providers can be used.
 - An evaluation suite graded by code, with hidden tests, reference solutions and run-to-run comparison.
@@ -261,6 +262,20 @@ command = "python -m pytest -q -p no:cacheprovider"
 url = "https://example.com/mcp"
 level = "internal"
 ```
+
+---
+
+## Editor integration (ACP)
+
+`harness-acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com) (v1) over stdio. In Zed:
+
+```json
+"agent_servers": {
+  "harness": { "command": "harness-acp", "args": ["--config", "/absolute/path/to/harness.toml"] }
+}
+```
+
+The editor opens a session for the project directory. Every call the policy would ask about becomes a permission request with the proposed diff, and the options are *allow once*, *always allow this tool* or *reject*. Tool calls, plans and streamed text appear in the editor's agent panel. Files are read from disk, so unsaved buffers are not seen.
 
 ---
 
@@ -441,6 +456,7 @@ src/harness/
   lessons.py          lessons learned from failed runs
   pricing.py · trace.py · dotenv.py
   serve.py            MCP (stdio) and HTTP service mode
+  acp.py              Agent Client Protocol server (editors)
   cli.py · eval_cli.py
 evals/tasks/          evaluation suite
 tests/                offline tests (scripted fake clients) and opt-in live tests
