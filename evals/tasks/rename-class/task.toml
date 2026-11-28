@@ -1,0 +1,3 @@
+prompt = "Rename the class Cust to Customer throughout the crm package, including imports and type hints. Behaviour must not change."
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py && ! grep -rnw Cust crm"
+tags = ["coding", "refactor", "search"]

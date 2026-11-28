@@ -1,0 +1,7 @@
+prompt = """Make three changes:
+1. In config.py, rename the constant TIMEOUT to REQUEST_TIMEOUT_S and update every use.
+2. In util.py, add a function clamp(x, lo, hi) that returns x limited to the range [lo, hi].
+3. In CHANGELOG.md, add a line under '## Unreleased' that mentions clamp."""
+check = "{python} -m pytest -q -p no:cacheprovider {task}/hidden_test.py && ! grep -rnw TIMEOUT --include=*.py . && grep -A3 '## Unreleased' CHANGELOG.md | grep -qi clamp"
+tags = ["coding", "multi-step"]
+max_turns = 30

@@ -1,0 +1,5 @@
+prompt = "Which function decides how long to wait before retrying a failed request? Answer with the file and the function name. Do not change any files."
+answer_regex = "pacing\\.py.*\\bnext_gap\\b|\\bnext_gap\\b.*pacing\\.py"
+check = "test -z \"$(diff -rq . {task}/workspace)\""
+tags = ["search", "read-only"]
+reference_answer = "next_gap in svc/pacing.py."
