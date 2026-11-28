@@ -11,3 +11,4 @@ sandbox/
 docs/lessons/
 .harness/
 harness.toml
+.vscode/
