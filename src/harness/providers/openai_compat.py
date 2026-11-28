@@ -41,7 +41,9 @@ class OpenAIConfig:
     price_output: float | None = None
     # "native": the API's tool/function calling. "text": tools are described in
     # the system prompt and calls parsed from the reply (harness.text_tools) -
-    # for models or servers without tool calling.
+    # for models or servers without tool calling. "json": every reply is one
+    # JSON action enforced by the server's grammar (response_format
+    # json_schema) - malformed calls become impossible; one call per turn.
     tool_calling: str = "native"
     # Context window in tokens. Enables client-side compaction (AgentConfig.
     # compact_ratio). Note Ollama's own default context can be small: raise it
@@ -58,8 +60,8 @@ class OpenAICompatProvider:
         self.client = client
         self.config = config
         self.id = id
-        if config.tool_calling not in ("native", "text"):
-            raise ValueError("tool_calling must be 'native' or 'text'")
+        if config.tool_calling not in ("native", "text", "json"):
+            raise ValueError("tool_calling must be 'native', 'text' or 'json'")
         self.model = config.model
         self.clearance = clearance
         self.context_window = config.context_window
@@ -67,14 +69,18 @@ class OpenAICompatProvider:
 
     # -- rendering ----------------------------------------------------------
     def render_text_mode(self, system: str, tools: list[Tool], transcript: list[Message]) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = [{"role": "system", "content": system + text_tools.tool_prompt(tools)}]
+        json_mode = self.config.tool_calling == "json"
+        prompt = text_tools.json_prompt(tools) if json_mode else text_tools.tool_prompt(tools)
+        render_calls = text_tools.render_json_action if json_mode else text_tools.render_calls
+        render_results = text_tools.render_json_results if json_mode else text_tools.render_results
+        out: list[dict[str, Any]] = [{"role": "system", "content": system + prompt}]
         for m in effective_view(transcript):
             if isinstance(m, UserMessage):
                 out.append({"role": "user", "content": m.text})
             elif isinstance(m, AssistantMessage):
-                out.append({"role": "assistant", "content": text_tools.render_calls(m.text, m.tool_calls) or "(no output)"})
+                out.append({"role": "assistant", "content": render_calls(m.text, m.tool_calls) or "(no output)"})
             elif isinstance(m, ToolResultsMessage):
-                out.append({"role": "user", "content": text_tools.render_results(m.results)})
+                out.append({"role": "user", "content": render_results(m.results)})
         # Chat templates of many local models require alternating roles.
         merged: list[dict[str, Any]] = []
         for msg in out:
@@ -126,6 +132,10 @@ class OpenAICompatProvider:
         if cfg.tool_calling == "text":
             req: dict[str, Any] = {"model": cfg.model, "messages": self.render_text_mode(system, tools, transcript),
                                    "stop": ["<tool_result"]}  # don't let the model invent results
+        elif cfg.tool_calling == "json":
+            req = {"model": cfg.model, "messages": self.render_text_mode(system, tools, transcript),
+                   "response_format": {"type": "json_schema", "json_schema": {
+                       "name": "action", "schema": text_tools.action_schema(tools)}}}
         else:
             req = {"model": cfg.model, "messages": self.render(system, transcript)}
             if tools:
@@ -147,6 +157,11 @@ class OpenAICompatProvider:
     # -- calling ------------------------------------------------------------
     def complete(self, system, tools, transcript, on_delta: DeltaCallback | None = None) -> Turn:
         req = self.request(system, tools, transcript)
+        if self.config.tool_calling == "json" and on_delta:
+            # The raw JSON is not for the user: show thinking only, and the
+            # final answer once it is parsed.
+            outer = on_delta
+            on_delta = lambda kind, t: outer(kind, t) if kind == "thinking" else None  # noqa: E731
         if self.config.stream:
             text, raw_calls, finish, usage = self._consume_stream(self.client.chat.completions.create(**req), on_delta)
         else:
@@ -161,6 +176,10 @@ class OpenAICompatProvider:
         calls = [_parse_call(i, c) for i, c in enumerate(raw_calls)]
         if self.config.tool_calling == "text":
             text, calls = text_tools.parse_tool_calls(text)
+        elif self.config.tool_calling == "json":
+            text, calls = text_tools.parse_json_action(text)
+            if text and on_delta:
+                outer("text", text)
         if finish == "length":
             stop = MAX_TOKENS
         elif finish == "content_filter":

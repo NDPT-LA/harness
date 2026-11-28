@@ -48,3 +48,44 @@ def test_text_mode_format_errors_go_back_to_the_model(tmp_path):
     Agent(text_provider(client), default_registry(Workspace(tmp_path))).run("x")
     feedback = client.requests[1]["messages"][-1]["content"]
     assert 'status="error"' in feedback and "Could not parse tool arguments" in feedback
+
+
+def json_provider(client):
+    return OpenAICompatProvider(client, OpenAIConfig(model="qwen3:1.7b", tool_calling="json", price_input=0,
+                                                     price_output=0), id="local", clearance=Level.RESTRICTED)
+
+
+def test_json_mode_loop(tmp_path):
+    from harness.text_tools import action_schema
+
+    (tmp_path / "a.txt").write_text("hello")
+    client = FakeOpenAI(
+        ('{"tool": "read_file", "input": {"path": "a.txt"}}', [], "stop"),
+        ('{"final": "It says hello."}', [], "stop"),
+    )
+    tools = default_registry(Workspace(tmp_path))
+    result = Agent(json_provider(client), tools).run("read a.txt")
+    assert result.final_text == "It says hello."
+    first, second = client.requests
+    fmt = first["response_format"]
+    assert fmt["type"] == "json_schema" and "tools" not in first
+    names = {o["properties"]["tool"]["enum"][0] for o in fmt["json_schema"]["schema"]["anyOf"] if "tool" in o["properties"]}
+    assert {"read_file", "write_file", "run_shell"} <= names
+    assert "Tool result:\nhello" in second["messages"][-1]["content"]
+    assert second["messages"][2] == {"role": "assistant",
+                                     "content": '{"tool": "read_file", "input": {"path": "a.txt"}}'}
+    # every $ref points at a hoisted definition
+    schema = action_schema(list(tools.tools.values()))
+    import json as _json, re as _re
+    for ref in _re.findall(r'"\$ref": "#/\$defs/([^"]+)"', _json.dumps(schema)):
+        assert ref in schema.get("$defs", {})
+
+
+def test_json_mode_bad_output_becomes_parse_error():
+    from harness.text_tools import parse_json_action
+
+    assert parse_json_action('{"final": "done"}') == ("done", [])
+    _, calls = parse_json_action('{"oops": 1}')
+    assert calls[0].parse_error
+    _, calls = parse_json_action("not json")
+    assert calls[0].parse_error
