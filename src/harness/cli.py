@@ -11,6 +11,7 @@ from typing import Any
 from harness.agent import Agent, AgentConfig
 from harness.config import load_config
 from harness.dotenv import load_dotenv
+from harness.instructions import load_instructions
 from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
 from harness.subagents import UsageSink, delegate_tool
@@ -101,7 +102,7 @@ def main() -> None:
     if not args.no_subagents:
         def read_only_tools() -> ToolRegistry:
             full, reg = default_registry(workspace), ToolRegistry()
-            for name in ("list_dir", "read_file"):
+            for name in ("list_dir", "read_file", "grep", "glob"):
                 reg.register(full.tools[name])
             return reg
 
@@ -118,10 +119,13 @@ def main() -> None:
         on_delta=print_delta,
         on_tool=print_tool,
         on_route=print_route,
+        instructions=load_instructions(root),
     )
     providers = ", ".join(f"{p.id}:{p.model}({p.clearance})" for p in cfg.router.providers)
     print(f"providers: {providers}  default: {cfg.router.default_provider.id}  floor: {floor}")
     print(f"workspace: {root.resolve()}  trace: {trace_path}")
+    if agent.system != config.system:
+        print("loaded project instructions (AGENTS.md)")
     print("commands: /tokens  /level  Ctrl-D to quit")
     while True:
         try:
@@ -155,6 +159,8 @@ def main() -> None:
         sub_tokens, sub_cost = sink.usage.total - sub_tokens, sink.cost_usd - sub_cost
         if result.stop_reason == "blocked":
             print(f"\n{BOLD}[blocked]{RESET} {result.final_text}")
+        elif result.stop_reason == "stuck":
+            print(f"\n{BOLD}[stuck]{RESET} the agent kept repeating the same call with the same result.")
         elif result.stop_reason == "max_tokens":
             print(f"\n{BOLD}[max_tokens]{RESET} the model hit its output limit"
                   + (" before answering (often: a reasoning model thinking too long). Raise max_tokens "

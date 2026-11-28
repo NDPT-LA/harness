@@ -18,7 +18,8 @@ def test_plain_answer(tmp_path):
     req = client.requests[0]
     assert req["model"] == "claude-opus-5-5"
     assert req["thinking"]["type"] == "adaptive"
-    assert {t["name"] for t in req["tools"]} == {"list_dir", "read_file", "write_file", "run_shell"}
+    assert {t["name"] for t in req["tools"]} == {"list_dir", "read_file", "grep", "glob", "edit_file",
+                                                "write_file", "run_shell"}
 
 
 def test_parallel_tool_results_go_in_one_message(tmp_path):

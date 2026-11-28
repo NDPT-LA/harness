@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import fnmatch
+import re
 import subprocess
 from pathlib import Path
 from typing import Protocol
 
 from pydantic import BaseModel, Field
 
-from harness.tools.base import Tool, ToolError, ToolRegistry
+from harness.tools.base import Tool, ToolContext, ToolError, ToolOutcome, ToolRegistry
 
 MAX_OUTPUT_CHARS = 20_000
+SKIP_DIRS = {".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
+             ".pytest_cache", ".ruff_cache", "dist", "build", ".tox", ".idea", ".vscode"}
+INSTRUCTION_FILES = ("AGENTS.md",)
+MAX_INSTRUCTIONS_CHARS = 32_000
 
 
 def _truncate(text: str) -> str:
@@ -20,16 +26,53 @@ def _truncate(text: str) -> str:
 
 
 class Workspace:
-    """Every file path the model gives is resolved inside this root."""
+    """Every file path the model gives is resolved inside this root.
 
-    def __init__(self, root: str | Path):
+    Also tracks which AGENTS.md files the model has been shown, so a nested
+    AGENTS.md is delivered "just in time" the first time a tool touches its
+    directory (like Gemini CLI). The root AGENTS.md goes in the system prompt
+    instead (see harness.instructions).
+    """
+
+    def __init__(self, root: str | Path, instruction_files: tuple[str, ...] = INSTRUCTION_FILES):
         self.root = Path(root).resolve()
+        self.instruction_files = instruction_files
+        self._seen_instructions: set[Path] = {self.root / name for name in instruction_files}
 
     def resolve(self, rel: str) -> Path:
         path = (self.root / rel).resolve()
         if path != self.root and self.root not in path.parents:
             raise ToolError(f"Path escapes the workspace: {rel}")
         return path
+
+    def rel(self, path: Path) -> str:
+        return str(path.relative_to(self.root)) if path != self.root else "."
+
+    def jit_instructions(self, path: Path) -> str:
+        """AGENTS.md files between the root and `path` not yet shown to the model."""
+        start = path if path.is_dir() else path.parent
+        dirs = [start, *start.parents]
+        found = []
+        for d in reversed(dirs):  # outermost first
+            if d != self.root and self.root not in d.parents:
+                continue
+            for name in self.instruction_files:
+                f = d / name
+                if f.is_file() and f not in self._seen_instructions:
+                    self._seen_instructions.add(f)
+                    text = f.read_text(errors="replace")[:MAX_INSTRUCTIONS_CHARS]
+                    found.append(f'<instructions path="{self.rel(f)}">\n{text}\n</instructions>')
+        if not found:
+            return ""
+        return ("\n\n[Project instructions for this directory - follow them for files under it]\n"
+                + "\n".join(found))
+
+    def iter_files(self, base: Path):
+        for p in sorted(base.rglob("*")):
+            if any(part in SKIP_DIRS for part in p.relative_to(self.root).parts):
+                continue
+            if p.is_file():
+                yield p
 
 
 class ShellRunner(Protocol):
@@ -79,6 +122,26 @@ class WriteFileInput(BaseModel):
     content: str = Field(description="Full new contents of the file.")
 
 
+class EditFileInput(BaseModel):
+    path: str = Field(description="File path relative to the workspace root.")
+    old_string: str = Field(description="Exact text to replace, including whitespace and indentation. "
+                                        "Must match exactly once unless replace_all is true.")
+    new_string: str = Field(description="Replacement text.")
+    replace_all: bool = Field(False, description="Replace every occurrence instead of exactly one.")
+
+
+class GrepInput(BaseModel):
+    pattern: str = Field(description="Python regular expression to search for.")
+    path: str = Field(".", description="File or directory to search, relative to the workspace root.")
+    glob: str | None = Field(None, description="Only search files whose name matches this glob, e.g. '*.py'.")
+    ignore_case: bool = False
+    max_results: int = Field(100, ge=1, le=1000)
+
+
+class GlobInput(BaseModel):
+    pattern: str = Field(description="Glob relative to the workspace root, e.g. 'src/**/*.py' or '*.md'.")
+
+
 class RunShellInput(BaseModel):
     command: str = Field(description="Shell command, run with the workspace root as cwd.")
     timeout_s: int = Field(60, ge=1, le=600)
@@ -87,25 +150,97 @@ class RunShellInput(BaseModel):
 def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> ToolRegistry:
     shell = shell or LocalShell()
 
+    def with_instructions(text: str, path: Path) -> str:
+        return text + workspace.jit_instructions(path)
+
     def list_dir(args: ListDirInput) -> str:
         path = workspace.resolve(args.path)
         if not path.is_dir():
             raise ToolError(f"Not a directory: {args.path}")
         entries = sorted(path.iterdir())
         lines = [f"{p.name}/" if p.is_dir() else p.name for p in entries]
-        return "\n".join(lines) or "(empty)"
+        return with_instructions("\n".join(lines) or "(empty)", path)
 
     def read_file(args: ReadFileInput) -> str:
         path = workspace.resolve(args.path)
         if not path.is_file():
             raise ToolError(f"File not found: {args.path}")
-        return _truncate(path.read_text(errors="replace"))
+        return with_instructions(_truncate(path.read_text(errors="replace")), path)
 
     def write_file(args: WriteFileInput) -> str:
         path = workspace.resolve(args.path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(args.content)
-        return f"Wrote {len(args.content)} chars to {args.path}"
+        return with_instructions(f"Wrote {len(args.content)} chars to {args.path}", path)
+
+    def edit_file(args: EditFileInput) -> str:
+        path = workspace.resolve(args.path)
+        if not path.is_file():
+            raise ToolError(f"File not found: {args.path}. Use write_file to create a new file.")
+        if not args.old_string:
+            raise ToolError("old_string must not be empty")
+        if args.old_string == args.new_string:
+            raise ToolError("old_string and new_string are identical")
+        text = path.read_text()
+        count = text.count(args.old_string)
+        if count == 0:
+            raise ToolError(f"old_string not found in {args.path}. Read the file and copy the text exactly, "
+                            "including indentation.")
+        if count > 1 and not args.replace_all:
+            raise ToolError(f"old_string appears {count} times in {args.path}. Add surrounding lines to make "
+                            "it unique, or set replace_all.")
+        path.write_text(text.replace(args.old_string, args.new_string))
+        line = text[: text.index(args.old_string)].count("\n") + 1
+        n = count if args.replace_all else 1
+        return with_instructions(f"Edited {args.path}: {n} replacement(s), first at line {line}", path)
+
+    def grep(args: GrepInput, ctx: ToolContext) -> ToolOutcome:
+        base = workspace.resolve(args.path)
+        try:
+            rx = re.compile(args.pattern, re.IGNORECASE if args.ignore_case else 0)
+        except re.error as exc:
+            raise ToolError(f"Invalid regex: {exc}")
+        files = [base] if base.is_file() else list(workspace.iter_files(base))
+        hits, level, truncated = [], 0, False
+        for f in files:
+            if args.glob and not fnmatch.fnmatch(f.name, args.glob):
+                continue
+            try:
+                text = f.read_text()
+            except (UnicodeDecodeError, OSError):
+                continue  # binary or unreadable
+            rel = workspace.rel(f)
+            matched = False
+            for i, line in enumerate(text.splitlines(), 1):
+                if rx.search(line):
+                    if len(hits) >= args.max_results:
+                        truncated = True
+                        break
+                    hits.append(f"{rel}:{i}: {line[:300]}")
+                    matched = True
+            if matched and ctx.path_level:
+                # Content came from this file: carry its path-based sensitivity.
+                level = max(level, ctx.path_level(rel))
+            if truncated:
+                break
+        out = "\n".join(hits) or "(no matches)"
+        if truncated:
+            out += f"\n...[stopped at {args.max_results} matches; narrow the pattern or path]"
+        return ToolOutcome(_truncate(out), level=level)
+
+    def glob(args: GlobInput) -> str:
+        if Path(args.pattern).is_absolute() or ".." in Path(args.pattern).parts:
+            raise ToolError("Pattern must be relative to the workspace and stay inside it")
+        matches = []
+        for p in sorted(workspace.root.glob(args.pattern)):
+            rel_parts = p.relative_to(workspace.root).parts
+            if any(part in SKIP_DIRS for part in rel_parts) or not p.is_file():
+                continue
+            matches.append(workspace.rel(p))
+            if len(matches) >= 500:
+                matches.append("...[truncated at 500 files]")
+                break
+        return "\n".join(matches) or "(no files)"
 
     def run_shell(args: RunShellInput) -> str:
         try:
@@ -124,12 +259,18 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
     registry = ToolRegistry()
     registry.register(Tool("list_dir", "List entries of a directory in the workspace.", ListDirInput, list_dir))
     registry.register(Tool("read_file", "Read a UTF-8 text file from the workspace.", ReadFileInput, read_file))
-    registry.register(
-        Tool("write_file", "Create or overwrite a text file in the workspace.", WriteFileInput, write_file,
-             requires_approval=True)
-    )
-    registry.register(
-        Tool("run_shell", "Run a shell command in the workspace and return exit code, stdout and stderr.",
-             RunShellInput, run_shell, requires_approval=True)
-    )
+    registry.register(Tool(
+        "grep", "Search file contents with a regular expression. Returns path:line: text. Use it to find "
+        "definitions and usages instead of reading many files.", GrepInput, grep, wants_context=True))
+    registry.register(Tool("glob", "Find files by name pattern, e.g. 'src/**/*.py'.", GlobInput, glob))
+    registry.register(Tool(
+        "edit_file", "Replace an exact string in an existing file. Prefer this over write_file for changes "
+        "to existing files: read the file first and copy old_string exactly.", EditFileInput, edit_file,
+        requires_approval=True))
+    registry.register(Tool(
+        "write_file", "Create a new file or completely overwrite one. For small changes to an existing file "
+        "use edit_file.", WriteFileInput, write_file, requires_approval=True))
+    registry.register(Tool(
+        "run_shell", "Run a shell command in the workspace and return exit code, stdout and stderr.",
+        RunShellInput, run_shell, requires_approval=True))
     return registry

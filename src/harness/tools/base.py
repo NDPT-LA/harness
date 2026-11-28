@@ -35,6 +35,10 @@ class ToolContext:
     """Per-call information a tool may ask for (`wants_context=True`)."""
 
     level: int = 0  # current conversation sensitivity
+    # Sensitivity of a workspace-relative path under the agent's path rules.
+    # Tools that return content from many files (grep) use it to declare the
+    # level of what they return.
+    path_level: Callable[[str], int] | None = None
 
 
 @dataclass

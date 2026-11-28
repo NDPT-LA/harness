@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from harness.instructions import InstructionFile, render_instructions
 from harness.providers.base import Provider
 from harness.router import NoProviderCleared, Router
 from harness.sensitivity import Detector, Level
@@ -63,12 +64,15 @@ class AgentConfig:
     max_turns: int = 30
     # Minimum sensitivity of the session (e.g. you know the repo is confidential).
     floor: Level = Level.PUBLIC
+    # Stuck detection: the same tool call returning the same result this many
+    # times in a row gets a warning; twice this many stops the run.
+    stuck_threshold: int = 3
 
 
 @dataclass
 class RunResult:
     final_text: str
-    stop_reason: str  # end_turn | max_tokens | refusal | max_turns | blocked
+    stop_reason: str  # end_turn | max_tokens | refusal | max_turns | blocked | stuck
     turns: int
     usage: Usage
     cost_usd: float | None  # None if any provider's price is unknown
@@ -88,6 +92,7 @@ class Agent:
         on_delta: Callable[[str, str], None] | None = None,
         on_tool: Callable[[str, dict[str, Any], str, bool], None] | None = None,
         on_route: RouteCallback | None = None,
+        instructions: list[InstructionFile] | None = None,
     ):
         self.router = provider if isinstance(provider, Router) else Router.single(provider)
         self.tools = tools
@@ -102,6 +107,12 @@ class Agent:
         self.level: Level = self.config.floor
         self._level_reason = f"session floor {self.config.floor}" if self.config.floor else "start"
         self._current: Provider | None = None
+        self._repeats: list[str] = []  # signatures of recent (call, result) pairs
+        # Project instructions become part of the (fixed) system prompt, and
+        # are classified like any other input.
+        self.system = self.config.system + render_instructions(instructions or [])
+        for f in instructions or []:
+            self._classify(f.text, str(f.path), 0, f"instructions {f.path.name}")
 
     # -- sensitivity -------------------------------------------------------
     def _classify(self, text: str, path: str | None, declared: int, source: str) -> Level:
@@ -145,7 +156,8 @@ class Agent:
                 self.trace.log("denied", name=call.name, reason=reason)
 
         # 2. Execute: parallel-safe tools concurrently, others sequentially.
-        ctx = ToolContext(level=int(self.level))
+        ctx = ToolContext(level=int(self.level),
+                          path_level=lambda p: int(self.detector.classify("", p)[0]))
 
         def execute(call: Any) -> None:
             out = self.tools.run(call.name, call.input, ctx)
@@ -172,8 +184,33 @@ class Agent:
             self.trace.log("tool_result", name=call.name, is_error=is_error, level=str(level), content=text)
             if self.on_tool:
                 self.on_tool(call.name, call.input, text, is_error)
+            text += self._stuck_note(call, text)
             results.append(ToolResult(call.id, text, is_error))
         return ToolResultsMessage(results, msg_level)
+
+    def _stuck_note(self, call: Any, result: str) -> str:
+        """Detect the agent repeating the exact same call and getting the same result."""
+        import hashlib
+        import json as _json
+
+        sig = hashlib.sha256(_json.dumps([call.name, call.input, result], sort_keys=True,
+                                         default=str).encode()).hexdigest()
+        self._repeats = (self._repeats + [sig])[-(2 * self.config.stuck_threshold):]
+        streak = 0
+        for s in reversed(self._repeats):
+            if s != sig:
+                break
+            streak += 1
+        if streak >= self.config.stuck_threshold:
+            self.trace.log("stuck_warning", name=call.name, repeats=streak)
+            return (f"\n\n[harness] You have made this exact call {streak} times and got the same result. "
+                    "Repeating it will not help: change your approach, or stop and explain what is blocking you.")
+        return ""
+
+    @property
+    def stuck(self) -> bool:
+        n = 2 * self.config.stuck_threshold
+        return len(self._repeats) >= n and len(set(self._repeats[-n:])) == 1
 
     # -- the loop ----------------------------------------------------------
     def run(self, task: str) -> RunResult:
@@ -199,7 +236,7 @@ class Agent:
                 used.append(provider.id)
 
             tools = list(self.tools.tools.values())
-            turn = provider.complete(self.config.system, tools, self.transcript, self.on_delta)
+            turn = provider.complete(self.system, tools, self.transcript, self.on_delta)
             usage.add(turn.usage)
             c = provider.cost(turn.usage)
             if c is None:
@@ -213,6 +250,9 @@ class Agent:
 
             if turn.stop == TOOL_USE and turn.tool_calls:
                 self.transcript.append(self._run_tools(turn.tool_calls))
+                if self.stuck:
+                    self.trace.log("stuck", turns=turns)
+                    return result("stuck")
                 continue
             if turn.stop == PAUSE:
                 continue
@@ -231,4 +271,4 @@ class Agent:
 
     def count_context_tokens(self) -> int | None:
         provider = self.router.select(self.level)
-        return provider.count_tokens(self.config.system, list(self.tools.tools.values()), self.transcript)
+        return provider.count_tokens(self.system, list(self.tools.tools.values()), self.transcript)

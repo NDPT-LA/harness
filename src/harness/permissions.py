@@ -51,6 +51,7 @@ DEFAULT_RULES: list[Rule] = [
     Rule("run_shell", "rm -rf /*", Decision.DENY),
     Rule("run_shell", "*curl * | *sh*", Decision.DENY),
     Rule("write_file", ".git/*", Decision.DENY),
+    Rule("edit_file", ".git/*", Decision.DENY),
     # Read-only / test commands are fine.
     # Note: no `cat *` / `ls *` - the shell is not confined to the workspace
     # like read_file is, so `cat ~/.ssh/id_rsa` would sail through.

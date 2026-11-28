@@ -39,6 +39,9 @@ Regexes miss paraphrased secrets, so treat path rules and the session floor as t
 ## Features
 
 - **Any model.** Claude (with adaptive thinking, effort, prompt caching, compaction and refusal fallbacks), or any OpenAI-compatible chat endpoint with tool calling, including the reasoning stream from local reasoning models.
+- **Coding tools.** `read_file`, `list_dir`, `grep`, `glob`, `edit_file` (exact-string replace that must match once), `write_file` and `run_shell`.
+- **Project instructions.** `~/.harness/AGENTS.md` and `<workspace>/AGENTS.md` go into the system prompt. A nested `AGENTS.md` is added to a tool result the first time a tool touches its directory, so the system prompt (and the prompt cache) never changes mid-session.
+- **Stuck detection.** When the same tool call keeps returning the same result, the model gets a warning, and the run stops if it carries on.
 - **Agent loop.** Handles every `stop_reason` (`tool_use`, `end_turn`, `max_tokens`, `refusal`, `pause_turn`, `compaction`). Parallel tool calls come back as one message. History is append-only, the number of turns is capped, and tool errors are sent back to the model instead of crashing the loop.
 - **Streaming.** Text and reasoning summaries stream live. Tool inputs stream as they are generated, are checked against pydantic schemas on arrival, and a turn is retried if its tool JSON cannot be parsed.
 - **Context management.** Server-side compaction, with optional clearing of old tool results. Token counting via `/tokens`. Prompt caching works because the request prefix never changes between turns.
@@ -138,7 +141,8 @@ src/harness/
   sensitivity.py    levels and the detector
   config.py         harness.toml loader and presets
   tools/base.py     Tool, ToolRegistry (validation, dispatch)
-  tools/builtin.py  list_dir, read_file, write_file, run_shell; Local/Docker shell
+  tools/builtin.py  list_dir, read_file, grep, glob, edit_file, write_file, run_shell; Local/Docker shell
+  instructions.py   AGENTS.md loading
   tools/memory.py   memory_20250818 backend
   permissions.py    allow / ask / deny policy
   subagents.py      delegate tool
