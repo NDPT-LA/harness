@@ -12,6 +12,7 @@ from harness.agent import Agent, AgentConfig
 from harness.config import load_config
 from harness.dotenv import load_dotenv
 from harness.checkpoints import MUTATING_TOOLS, Checkpointer
+from harness.attempts import best_of
 from harness.hooks import HookManager
 from harness.verify import from_config as verify_gate
 from harness.instructions import load_instructions
@@ -195,15 +196,60 @@ def main() -> None:
         print("loaded project instructions (AGENTS.md)")
     hooks.fire("SessionStart")
     print(f"mode: {policy.mode}  checkpoints: {'on' if checkpointer else 'off'}")
-    print("commands: /mode [default|auto-edit|plan|yolo]  /checkpoints  /restore N  /tokens  /level  Ctrl-D quits")
+    print("commands: /mode [default|auto-edit|plan|yolo]  /checkpoints  /restore N  /best N task  /tokens  /level  Ctrl-D quits")
+    verify_cmd = cfg.raw.get("verify", {}).get("command")
+
+    def make_attempt(ws: Path, i: int) -> Agent:
+        h = HookManager(cwd=ws)
+        g = verify_gate(cfg.raw.get("verify", {}), ws, shell)
+        if g:
+            h.register("Stop", g, name="verify")
+        # Start at the conversation's level: the attempt must not go where
+        # the lead could not.
+        return Agent(cfg.router, default_registry(Workspace(ws), shell),
+                     AgentConfig(floor=max(floor, agent.level, agent.residual),
+                                 risk_assessment=config.risk_assessment),
+                     approver=policy.approver(ask_approval), detector=cfg.detector,
+                     trace=Trace(trace_path.with_name(f"{trace_path.stem}-best{i}.jsonl")),
+                     on_delta=print_delta, on_tool=print_tool, on_route=print_route,
+                     instructions=load_instructions(ws), hooks=h)
+
+    def best(n: int, task: str) -> None:
+        if not verify_cmd:
+            print("/best needs a [verify] command in the config (it decides which attempt to keep)")
+            return
+        if checkpointer:
+            checkpointer.snapshot(f"before /best {n}: {task[:60]}")
+        res = best_of(n, make_attempt, task, root, check=verify_cmd, shell=shell,
+                      on_attempt=lambda a: print(f"\n{BOLD}[attempt {a.index}/{n}] "
+                                                 f"{'pass' if a.passed else 'fail'}"
+                                                 f"{'' if a.passed else f' ({a.failures} failing)'}"
+                                                 f"{' ' + a.error if a.error else ''}{RESET}"))
+        for a in res.attempts:  # the lead now holds what the attempts saw
+            if a.result:
+                agent.level = max(agent.level, a.result.level)
+                agent.residual = max(agent.residual, a.result.level)
+        if agent.session:
+            agent.session.level(agent.level, "best-of attempts", agent.residual)
+        if res.chosen:
+            text = res.chosen.result.final_text if res.chosen.result else ""
+            print(f"\nkept attempt {res.chosen.index} ({'checks pass' if res.passed else 'fewest failures'}); "
+                  f"{len(res.attempts)} run")
+            agent.pending_notes.append(
+                f"the user ran {len(res.attempts)} separate attempts at: {task!r}. Attempt {res.chosen.index} "
+                f"was applied to the workspace ({'checks pass' if res.passed else 'checks still fail'}). "
+                f"Its summary: {text[:1500]}")
+        else:
+            print("\nno attempt finished; the workspace is unchanged")
+
     try:
-        repl(agent, policy, checkpointer, sink)
+        repl(agent, policy, checkpointer, sink, best)
     finally:
         if mcp:
             mcp.close()
 
 
-def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink) -> None:
+def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink, best=None) -> None:
     while True:
         try:
             task = input("\nyou> ").strip()
@@ -247,6 +293,16 @@ def repl(agent: Agent, policy: PermissionPolicy, checkpointer, sink: UsageSink) 
             print(f"restored to: {cp.label}  (undo with /restore 2)")
             agent.pending_notes.append(f"the user restored the workspace files to the checkpoint "
                                        f"'{cp.label}'. Files may differ from what you last saw; re-read them.")
+            continue
+        if task.startswith("/best"):
+            parts = task.split(maxsplit=2)
+            if len(parts) < 3 or not parts[1].isdigit() or not best:
+                print("usage: /best N <task>   (N separate attempts, keep the first that passes [verify])")
+                continue
+            try:
+                best(int(parts[1]), parts[2])
+            except KeyboardInterrupt:
+                print("\n[interrupted]")
             continue
         if task == "/level":
             print(f"conversation level: {agent.level}")

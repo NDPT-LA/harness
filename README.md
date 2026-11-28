@@ -39,7 +39,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Claude through the Anthropic Messages API: adaptive thinking, effort control, prompt caching, server-side compaction and refusal fallbacks.
 - Any OpenAI-compatible endpoint: Ollama, LM Studio, vLLM, llama.cpp, OpenAI, Gemini, OpenRouter, Groq and DeepSeek, available as presets.
 - A provider-neutral transcript, so one session can switch providers mid-task. Provider-specific data (Claude thinking blocks, Gemini thought signatures) is replayed only to the provider that produced it.
-- A text-based tool protocol (`tool_calling = "text"`) for models without native tool calling.
+- A text-based tool protocol (`tool_calling = "text"`) for models without native tool calling, and a grammar-constrained JSON mode (`tool_calling = "json"`), in which the server forces every reply to be a valid tool call or a final answer.
 
 ### Data protection
 
@@ -61,6 +61,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Server-side compaction for Claude and client-side compaction for every other provider. History stays append-only.
 - `AGENTS.md` project instructions. Nested files are delivered just in time, so the system prompt and the prompt cache stay stable.
 - Stuck detection for repeated identical tool calls.
+- Best of N (`/best N <task>`, `harness-eval run --attempts N`): independent attempts in separate copies of the workspace. The first one that passes the checks is kept. This turns a model that sometimes succeeds into one that usually does.
 - Test gate: when the agent has changed files, a check command (e.g. `pytest`) runs in the sandbox before it may finish. On failure, the output goes back to the model and it keeps working. Unlike an instruction in the system prompt, the model cannot skip it.
 
 ### Safety
@@ -327,6 +328,7 @@ registry.register(Tool("get_weather", "Current weather for a city.", WeatherInpu
 uv run harness-eval list
 uv run harness-eval run --provider local --trials 3 --label "baseline"
 uv run harness-eval run --provider local --verify "python -m pytest -q -p no:cacheprovider"
+uv run harness-eval run --provider local --verify "python -m pytest -q -p no:cacheprovider" --attempts 3
 uv run harness-eval compare evals/results/<run-a> evals/results/<run-b>
 ```
 
@@ -382,6 +384,7 @@ src/harness/
   checkpoints.py      shadow-git snapshots and restore
   hooks.py            lifecycle hooks
   verify.py           test gate (Stop hook)
+  attempts.py         best-of-N in separate workspace copies
   mcp_client.py       MCP servers as tools
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool

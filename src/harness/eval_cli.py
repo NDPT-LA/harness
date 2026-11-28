@@ -65,6 +65,8 @@ def main() -> None:
     run.add_argument("--system", help="System prompt file to use instead of the built-in one (A/B tests).")
     run.add_argument("--verify", metavar="CMD",
                      help='Test gate: run CMD before the agent may finish (e.g. "python -m pytest -q").')
+    run.add_argument("--attempts", type=int, default=1,
+                     help="Best-of-N: up to N attempts per trial, keeping the first that passes --verify.")
     run.add_argument("--out", default="evals/results")
 
     cmp = sub.add_parser("compare", help="Compare two runs.")
@@ -103,7 +105,7 @@ def main() -> None:
     out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
-            "subagents": args.subagents, "label": args.label, "verify": args.verify,
+            "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts,
             "system": args.system or "built-in",
             "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
     shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
@@ -137,9 +139,12 @@ def main() -> None:
     def report(r) -> None:
         mark = "PASS" if r.passed else "FAIL"
         why = "" if r.passed else "  " + "; ".join(r.reasons)[:100]
-        print(f"  {mark}  {r.task:28} #{r.trial}  turns={r.turns:<3} tools={r.tool_calls:<3} {r.seconds:>5.0f}s{why}")
+        print(f"  {mark}  {r.task:28} #{r.trial}  attempts={r.attempts} turns={r.turns:<3} tools={r.tool_calls:<3} {r.seconds:>5.0f}s{why}")
 
-    results = run_suite(tasks, make_agent, out_dir, args.trials, meta, report)
+    if args.attempts > 1 and not args.verify:
+        raise SystemExit("--attempts needs --verify (the check that picks the attempt to keep)")
+    results = run_suite(tasks, make_agent, out_dir, args.trials, meta, report,
+                        attempts=args.attempts, attempt_check=args.verify, shell=shell)
     print()
     print(summarize(results, meta))
     print(f"details: {out_dir}/results.jsonl   traces: {out_dir}/traces/")

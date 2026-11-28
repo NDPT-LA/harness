@@ -98,6 +98,7 @@ class TrialResult:
     providers: list[str]
     final_text: str
     check_output: str = ""
+    attempts: int = 1  # best-of-N: attempts actually run
 
 
 def _substitute(cmd: str, task: EvalTask, workspace: Path) -> str:
@@ -148,7 +149,13 @@ def grade(task: EvalTask, workspace: Path, final_text: str, stop_reason: str) ->
 AgentFactory = Callable[[Path, EvalTask, Path], Agent]  # (workspace, task, trace_path) -> Agent
 
 
-def run_trial(task: EvalTask, trial: int, make_agent: AgentFactory, out_dir: Path) -> TrialResult:
+def run_trial(task: EvalTask, trial: int, make_agent: AgentFactory, out_dir: Path,
+              attempts: int = 1, attempt_check: str | None = None, shell: Any = None) -> TrialResult:
+    """With attempts > 1, run best-of-N (harness.attempts): up to N agents in
+    separate copies, keeping the first whose `attempt_check` passes. The
+    check is the agent's own (visible) one; grading still uses the hidden one."""
+    from harness.attempts import best_of, merged_usage
+
     with tempfile.TemporaryDirectory(prefix=f"eval-{task.name}-") as tmp:
         ws = Path(tmp) / "workspace"
         src = task.dir / "workspace"
@@ -156,40 +163,63 @@ def run_trial(task: EvalTask, trial: int, make_agent: AgentFactory, out_dir: Pat
             shutil.copytree(src, ws)
         else:
             ws.mkdir()
-        trace_path = out_dir / "traces" / f"{task.name}-{trial}.jsonl"
-        agent = make_agent(ws, task, trace_path)
-        agent.config.max_turns = task.max_turns
         calls = {"n": 0, "err": 0}
-        prev = agent.on_tool
 
-        def count(name, inp, result, is_error):
-            calls["n"] += 1
-            calls["err"] += bool(is_error)
-            if prev:
-                prev(name, inp, result, is_error)
+        def build(workspace: Path, attempt: int) -> Agent:
+            suffix = f"-a{attempt}" if attempts > 1 else ""
+            agent = make_agent(workspace, task, out_dir / "traces" / f"{task.name}-{trial}{suffix}.jsonl")
+            agent.config.max_turns = task.max_turns
+            prev = agent.on_tool
 
-        agent.on_tool = count
+            def count(name, inp, result, is_error):
+                calls["n"] += 1
+                calls["err"] += bool(is_error)
+                if prev:
+                    prev(name, inp, result, is_error)
+
+            agent.on_tool = count
+            return agent
+
         start = time.time()
+        n_attempts = 1
         try:
-            r = agent.run(task.prompt)
-            final, stop, turns, usage, cost = r.final_text, r.stop_reason, r.turns, r.usage, r.cost_usd
-            level, providers = str(r.level), r.providers_used
+            if attempts > 1:
+                bo = best_of(attempts, build, task.prompt, ws, check=attempt_check, shell=shell)
+                n_attempts = len(bo.attempts)
+                tot = merged_usage(bo.attempts)
+                r = bo.chosen.result if bo.chosen and bo.chosen.result else None
+                if r is None:
+                    raise RuntimeError("; ".join(a.error for a in bo.attempts if a.error) or "no attempt finished")
+                final, stop, turns, cost = r.final_text, r.stop_reason, tot["turns"], tot["cost_usd"]
+                level = str(max((a.result.level for a in bo.attempts if a.result), default=r.level))
+                providers = sorted({p for a in bo.attempts if a.result for p in a.result.providers_used})
+                in_tok, out_tok = tot["input_tokens"], tot["output_tokens"]
+            else:
+                agent = build(ws, 1)
+                try:
+                    r = agent.run(task.prompt)
+                except Exception:
+                    level = str(agent.level)
+                    raise
+                final, stop, turns, cost = r.final_text, r.stop_reason, r.turns, r.cost_usd
+                level, providers = str(r.level), r.providers_used
+                in_tok = r.usage.input_tokens + r.usage.cache_read_input_tokens
+                out_tok = r.usage.output_tokens
         except Exception as exc:  # an API error fails the trial, not the whole run
-            final, stop, turns, usage, cost = f"{type(exc).__name__}: {exc}", "error", 0, None, None
-            level, providers = str(agent.level), []
+            final, stop, turns, cost = f"{type(exc).__name__}: {exc}", "error", 0, None
+            level, providers, in_tok, out_tok = "unknown", [], 0, 0
         seconds = time.time() - start
         passed, reasons, check_out = grade(task, ws, final, stop)
         if task.timeout_s is not None and seconds > task.timeout_s:
             passed, reasons = False, reasons + [f"took {seconds:.0f}s > {task.timeout_s}s"]
         return TrialResult(task.name, trial, passed, reasons, stop, turns, calls["n"], calls["err"],
-                           usage.input_tokens + usage.cache_read_input_tokens if usage else 0,
-                           usage.output_tokens if usage else 0, cost, round(seconds, 1), level, providers,
-                           final[:2000], check_out)
+                           in_tok, out_tok, cost, round(seconds, 1), level, providers,
+                           final[:2000], check_out, n_attempts)
 
 
 def run_suite(tasks: list[EvalTask], make_agent: AgentFactory, out_dir: Path, trials: int = 1,
-              meta: dict[str, Any] | None = None, on_result: Callable[[TrialResult], None] | None = None
-              ) -> list[TrialResult]:
+              meta: dict[str, Any] | None = None, on_result: Callable[[TrialResult], None] | None = None,
+              attempts: int = 1, attempt_check: str | None = None, shell: Any = None) -> list[TrialResult]:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "meta.json").write_text(json.dumps({"started": time.time(), "trials": trials,
                                                    "tasks": [t.name for t in tasks], **(meta or {})}, indent=1))
@@ -197,7 +227,7 @@ def run_suite(tasks: list[EvalTask], make_agent: AgentFactory, out_dir: Path, tr
     with (out_dir / "results.jsonl").open("a") as f:
         for task in tasks:
             for i in range(1, trials + 1):
-                res = run_trial(task, i, make_agent, out_dir)
+                res = run_trial(task, i, make_agent, out_dir, attempts, attempt_check, shell)
                 results.append(res)
                 f.write(json.dumps(asdict(res), ensure_ascii=False) + "\n")
                 f.flush()
