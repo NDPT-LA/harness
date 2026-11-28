@@ -1,7 +1,7 @@
 [project]
 name = "harness"
 version = "0.1.0"
-description = "A from-scratch agent harness on the Claude Messages API, built for learning."
+description = "A small, dependency-light agent harness on the Claude Messages API."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

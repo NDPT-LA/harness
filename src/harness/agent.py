@@ -13,7 +13,7 @@
   |                                        send ALL results in ONE user message
   +------+
 
-Rules this loop follows (each one is a lesson):
+Invariants this loop keeps:
 1. Append the assistant's full `response.content`, not just its text. Thinking
    blocks and tool_use blocks must go back unchanged.
 2. History is append-only. Never edit earlier messages: it breaks the prompt
@@ -67,13 +67,13 @@ class AgentConfig:
     # Server-side refusal fallback: if the model declines, the API re-runs the
     # request on a fallback model it picks by refusal category.
     use_fallbacks: bool = True
-    # Stage 1: stream tokens as they are generated instead of waiting for the
+    # Stream tokens as they are generated instead of waiting for the
     # whole response. Needed for long outputs (avoids HTTP timeouts) and UX.
     stream: bool = True
     # Show a readable summary of the model's reasoning ("summarized") or not ("omitted").
     thinking_display: str = "summarized"
     json_retries: int = 2
-    # Stage 2: context management (both run server-side, history stays append-only).
+    # Context management (both run server-side, history stays append-only).
     # Compaction: when input reaches N tokens, the API summarizes older turns
     # into a `compaction` block. None disables.
     compaction_trigger: int | None = 150_000
