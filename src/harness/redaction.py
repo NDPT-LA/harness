@@ -156,3 +156,28 @@ class RedactingProvider:
         keep = self.inner.clearance
         return self.inner.count_tokens(self.redactor.redact(system, keep), tools,
                                        [self._redact_message(m) for m in transcript])
+
+
+class StreamRehydrator:
+    """Rehydrate streamed text. A placeholder can be split across chunks
+    ("...write to <EMA" + "IL_1> now"), so text that could still be the start
+    of one is held back until it is complete or clearly is not one."""
+
+    _PARTIAL = re.compile(r"<[A-Z_]*(?:_\d*)?$")
+
+    def __init__(self, redactor: Redactor):
+        self.redactor = redactor
+        self.pending = ""
+
+    def feed(self, chunk: str) -> str:
+        text = self.pending + chunk
+        m = self._PARTIAL.search(text)
+        if m and len(text) - m.start() <= 40:
+            self.pending, text = text[m.start():], text[:m.start()]
+        else:
+            self.pending = ""
+        return self.redactor.rehydrate(text)
+
+    def flush(self) -> str:
+        text, self.pending = self.pending, ""
+        return self.redactor.rehydrate(text)

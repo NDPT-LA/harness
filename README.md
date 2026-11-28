@@ -99,6 +99,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - OpenTelemetry spans (`[telemetry]`, extra `otel`) for tasks, model requests and tool calls, using the GenAI semantic conventions. They carry metadata only (model, tokens, tool names, sensitivity level) and never content.
 - Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
 - Terminal UI (`harness --tui`, extra `tui`). Messages typed while the agent works are queued, Esc interrupts, approvals show a coloured diff (or the command) and offer *always allow this tool*, and a status bar shows the provider, sensitivity level, queue and tokens.
+- A gateway (`harness-gateway`) that gives other agents the same protection. It is an OpenAI- and Anthropic-compatible proxy that classifies every request, routes it to a cleared provider (translating between the two APIs if needed), masks data on the way out and restores it on the way back, including in streamed text.
 - Editor integration over the Agent Client Protocol (`harness-acp`, ACP v1). Zed and other ACP clients show the chat, diffs and Allow/Reject buttons, while routing, the sandbox and the policy stay in the harness. Permission requests carry a real diff, plans come from `todo_write`, and cancelling stops the running commands.
 - Server mode (`harness-serve`). The harness runs as an MCP server over stdio (`run_task`, `reset`), so an IDE or another agent can call it, or as an HTTP JSON service on localhost with a bearer token. Calls that would need approval are refused, and every other safeguard still applies.
 - Turn replay (`harness-eval replay <session> --turn N --provider P`). It re-asks one turn of a saved session with another model or system prompt, or with `--dry` shows the exact (masked) request. Nothing is executed, and the session's sensitivity level still limits which providers can be used.
@@ -265,6 +266,24 @@ command = "python -m pytest -q -p no:cacheprovider"
 url = "https://example.com/mcp"
 level = "internal"
 ```
+
+---
+
+## Gateway: protection for other agents
+
+`harness-gateway` brings sensitivity routing and redaction to agents you did not write. It is a local proxy that speaks both the OpenAI Chat Completions and the Anthropic Messages APIs:
+
+```bash
+uv run harness-gateway --config harness.toml --port 8787 --token "$TOKEN"
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN="$TOKEN" claude          # Claude Code
+OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY="$TOKEN" <any OpenAI client>   # opencode, Aider, ...
+```
+
+Each request is converted to the harness's neutral transcript and classified in full (system prompt, messages, tool calls and results). The router then picks a provider: the one the client names if it is cleared, otherwise the routing order. That can be a local model for secrets or a masking cloud model for personal data. The answer goes back in the client's own format, streamed if requested. Because the transcript is neutral, an Anthropic client can be served by an OpenAI-compatible local model and the other way round. Provider-only data the client cannot echo back (thinking blocks, Gemini thought signatures) is cached and re-attached. Headers `x-harness-provider` and `x-harness-level` show each decision.
+
+Measured live: `"Reply with exactly: pong"` went to Gemini (`public`). The same request containing `DB_PASSWORD=...` was answered by `qwen3:4b` on Ollama (`restricted`), and Gemini never saw it.
+
+Limits: images are dropped, and sampling settings (`max_tokens`, temperature) come from the provider's configuration, not the client. Each request is classified on its own, which works because clients resend the whole conversation.
 
 ---
 
@@ -467,6 +486,8 @@ src/harness/
   pricing.py · trace.py · dotenv.py
   serve.py            MCP (stdio) and HTTP service mode
   acp.py              Agent Client Protocol server (editors)
+  gateway.py          sensitivity-routing proxy for other agents
+  gateway_formats.py  OpenAI / Anthropic wire formats <-> transcript
   tui.py              terminal UI (prompt_toolkit + rich)
   cli.py · eval_cli.py
 evals/tasks/          evaluation suite

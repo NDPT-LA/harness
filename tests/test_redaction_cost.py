@@ -171,3 +171,15 @@ def test_shell_commands_do_not_inherit_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("MY_SERVICE_API_KEY", "s3cr3t-value")
     out = default_registry(Workspace(tmp_path)).run("run_shell", {"command": "env"})
     assert "s3cr3t-value" not in out.content and "PATH=" in out.content
+
+
+def test_stream_rehydrator_handles_split_placeholders():
+    from harness.redaction import Redactor, StreamRehydrator
+
+    r = Redactor()
+    masked = r.redact("mail an.nguyen@gmail.com now", Level.PUBLIC)
+    assert "<EMAIL_1>" in masked
+    s = StreamRehydrator(r)
+    chunks = ["mail <EM", "AIL_", "1> now", " a < b"]
+    out = "".join(s.feed(c) for c in chunks) + s.flush()
+    assert out == "mail an.nguyen@gmail.com now a < b"
