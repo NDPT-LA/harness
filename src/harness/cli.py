@@ -35,6 +35,15 @@ def print_delta(kind: str, chunk: str) -> None:
     print(f"{DIM}{chunk}{RESET}" if kind == "thinking" else chunk, end="", flush=True)
 
 
+def print_tool(name: str, tool_input: dict[str, Any], result: str, is_error: bool) -> None:
+    _last_kind[0] = ""
+    arg = json.dumps(tool_input, ensure_ascii=False)
+    arg = arg if len(arg) <= 120 else arg[:117] + "..."
+    first = result.splitlines()[0] if result else ""
+    mark = "x" if is_error else "ok"
+    print(f"\n{DIM}  -> {name} {arg}  [{mark}] {first[:100]}{RESET}", end="")
+
+
 def main() -> None:
     import anthropic
 
@@ -56,8 +65,10 @@ def main() -> None:
         approver=(lambda *_: True) if args.yolo else ask_approval,
         trace=Trace(trace_path),
         on_delta=print_delta,
+        on_tool=print_tool,
     )
-    print(f"workspace: {root.resolve()}  trace: {trace_path}  (Ctrl-D to quit)")
+    print(f"workspace: {root.resolve()}  trace: {trace_path}")
+    print("commands: /tokens (context size)  Ctrl-D to quit")
     while True:
         try:
             task = input("\nyou> ").strip()
@@ -65,6 +76,12 @@ def main() -> None:
             print()
             return
         if not task:
+            continue
+        if task == "/tokens":
+            if agent.messages:
+                print(f"next request input: {agent.count_context_tokens():,} tokens")
+            else:
+                print("no conversation yet")
             continue
         _last_kind[0] = ""
         result = agent.run(task)

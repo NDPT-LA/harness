@@ -72,6 +72,14 @@ class AgentConfig:
     # Show a readable summary of the model's reasoning ("summarized") or not ("omitted").
     thinking_display: str = "summarized"
     json_retries: int = 2
+    # Stage 2: context management (both run server-side, history stays append-only).
+    # Compaction: when input reaches N tokens, the API summarizes older turns
+    # into a `compaction` block. None disables.
+    compaction_trigger: int | None = 150_000
+    # Context editing: when input reaches N tokens, clear old tool results
+    # (keep the most recent `keep_tool_uses`). None disables.
+    clear_tool_results_trigger: int | None = None
+    keep_tool_uses: int = 5
 
 
 @dataclass
@@ -109,6 +117,7 @@ class Agent:
         trace: Trace | None = None,
         on_text: Callable[[str], None] | None = None,
         on_delta: Callable[[str, str], None] | None = None,
+        on_tool: Callable[[str, dict[str, Any], str, bool], None] | None = None,
     ):
         self.client = client
         self.tools = tools
@@ -118,6 +127,8 @@ class Agent:
         self.on_text = on_text
         # on_delta(kind, chunk): kind is "text" or "thinking"; called per streamed chunk.
         self.on_delta = on_delta
+        # on_tool(name, input, result, is_error): called after each tool call.
+        self.on_tool = on_tool
         self.messages: list[dict[str, Any]] = []
 
     # -- request building -------------------------------------------------
@@ -134,10 +145,43 @@ class Agent:
             # Auto prompt caching: caches the longest stable prefix each turn.
             "cache_control": {"type": "ephemeral"},
         }
+        betas: list[str] = []
         if cfg.use_fallbacks:
-            req["betas"] = ["server-side-fallback-2026-07-01"]
+            betas.append("server-side-fallback-2026-07-01")
             req["fallbacks"] = "default"
+        edits = self._context_edits()
+        if edits:
+            req["context_management"] = {"edits": edits}
+            if any(e["type"] == "clear_tool_uses_20250919" for e in edits):
+                betas.append("context-management-2025-06-27")
+            if any(e["type"] == "compact_20260112" for e in edits):
+                betas.append("compact-2026-01-12")
+        if betas:
+            req["betas"] = betas
         return req
+
+    def _context_edits(self) -> list[dict[str, Any]]:
+        cfg = self.config
+        edits: list[dict[str, Any]] = []
+        if cfg.clear_tool_results_trigger:
+            edits.append({
+                "type": "clear_tool_uses_20250919",
+                "trigger": {"type": "input_tokens", "value": cfg.clear_tool_results_trigger},
+                "keep": {"type": "tool_uses", "value": cfg.keep_tool_uses},
+            })
+        if cfg.compaction_trigger:
+            edits.append({
+                "type": "compact_20260112",
+                "trigger": {"type": "input_tokens", "value": cfg.compaction_trigger},
+            })
+        return edits
+
+    def count_context_tokens(self) -> int:
+        """How many input tokens the next request would cost (free endpoint)."""
+        req = self._request()
+        keep = ("model", "system", "tools", "messages", "thinking", "betas", "context_management")
+        result = self.client.count_tokens(**{k: v for k, v in req.items() if k in keep})
+        return result.input_tokens
 
     def _tool_definitions(self) -> list[dict[str, Any]]:
         defs = self.tools.definitions()
@@ -187,6 +231,8 @@ class Agent:
                 outcome = self.tools.run(block.name, block.input)
                 outcome_text, is_error = outcome.content, outcome.is_error
             self.trace.log("tool_result", name=block.name, is_error=is_error, content=outcome_text)
+            if self.on_tool:
+                self.on_tool(block.name, block.input, outcome_text, is_error)
             result = {"type": "tool_result", "tool_use_id": block.id, "content": outcome_text}
             if is_error:
                 result["is_error"] = True
@@ -215,7 +261,9 @@ class Agent:
             if response.stop_reason == "tool_use":
                 self.messages.append({"role": "user", "content": self._run_tools(response.content)})
                 continue
-            if response.stop_reason == "pause_turn":
+            if response.stop_reason in ("pause_turn", "compaction"):
+                # Server paused (long server tool, or compaction with
+                # pause_after_compaction). Its content is appended; resend.
                 continue
             # end_turn, max_tokens, refusal, stop_sequence: the turn is over.
             # On max_tokens/refusal any tool_use block may be cut off, so we do
