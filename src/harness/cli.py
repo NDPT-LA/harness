@@ -12,6 +12,7 @@ from harness.agent import Agent, AgentConfig
 from harness.permissions import PermissionPolicy
 from harness.pricing import cost_usd
 from harness.tools.builtin import DockerShell, LocalShell, Workspace, default_registry
+from harness.tools.memory import MemoryStore, memory_tool
 from harness.trace import Trace
 
 
@@ -54,15 +55,21 @@ def main() -> None:
     parser.add_argument("--effort", default=AgentConfig.effort)
     parser.add_argument("--yolo", action="store_true", help="Skip approval prompts (careful).")
     parser.add_argument("--docker", action="store_true", help="Run shell commands in a Docker sandbox.")
+    parser.add_argument("--memory-dir", default=".harness/memory",
+                        help="Persistent memory directory ('' to disable).")
     args = parser.parse_args()
 
     root = Path(args.workspace)
     root.mkdir(parents=True, exist_ok=True)
     trace_path = Path("runs") / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 
+    tools = default_registry(Workspace(root), DockerShell() if args.docker else LocalShell())
+    if args.memory_dir:
+        tools.register(memory_tool(MemoryStore(args.memory_dir)))
+
     agent = Agent(
         client=anthropic.Anthropic().beta.messages,
-        tools=default_registry(Workspace(root), DockerShell() if args.docker else LocalShell()),
+        tools=tools,
         config=AgentConfig(model=args.model, effort=args.effort),
         approver=(lambda *_: True) if args.yolo else PermissionPolicy().approver(ask_approval),
         trace=Trace(trace_path),

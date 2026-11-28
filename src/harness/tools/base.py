@@ -35,8 +35,13 @@ class Tool:
     fn: Callable[[Any], str]
     # Tools that change the world (write files, run commands) need approval.
     requires_approval: bool = False
+    # Anthropic-defined tools (e.g. memory) send a fixed type instead of a
+    # schema; the model already knows their input shape.
+    native_definition: dict[str, Any] | None = None
 
     def definition(self) -> dict[str, Any]:
+        if self.native_definition is not None:
+            return dict(self.native_definition)
         schema = self.input_model.model_json_schema()
         schema.pop("title", None)
         schema["additionalProperties"] = False

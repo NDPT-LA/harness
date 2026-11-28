@@ -35,7 +35,10 @@ DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_SYSTEM = (
     "You are a careful software agent working inside a sandboxed workspace. "
     "Use the tools to inspect before you change anything. Keep changes minimal, "
-    "verify your work (e.g. run the tests) and finish with a short summary of what you did."
+    "verify your work (e.g. run the tests) and finish with a short summary of what you did. "
+    "If a memory tool is available, view /memories when you start a task and save durable "
+    "facts worth knowing next time (user preferences, project conventions, lessons from "
+    "mistakes) - not transient task details."
 )
 
 # Approver: (tool_name, tool_input) -> True to allow, False to deny, or a
@@ -190,7 +193,8 @@ class Agent:
             # Eager input streaming: tool input JSON streams as it is generated
             # instead of being buffered + validated server-side. The price: we
             # must validate it ourselves - which ToolRegistry.run already does.
-            defs = [{**d, "eager_input_streaming": True} for d in defs]
+            # Not valid on Anthropic-defined tools (they carry a `type`).
+            defs = [d if "type" in d else {**d, "eager_input_streaming": True} for d in defs]
         return defs
 
     # -- model call -------------------------------------------------------
