@@ -14,6 +14,7 @@ from typing import Any
 
 from harness.providers.base import DeltaCallback
 from harness.sensitivity import Level
+from harness import text_tools
 from harness.tools.base import Tool
 from harness.transcript import (
     END, MAX_TOKENS, REFUSAL, TOOL_USE,
@@ -38,6 +39,10 @@ class OpenAIConfig:
     # USD per 1M tokens; 0 for local models, None = unknown.
     price_input: float | None = None
     price_output: float | None = None
+    # "native": the API's tool/function calling. "text": tools are described in
+    # the system prompt and calls parsed from the reply (harness.text_tools) -
+    # for models or servers without tool calling.
+    tool_calling: str = "native"
     # Context window in tokens. Enables client-side compaction (AgentConfig.
     # compact_ratio). Note Ollama's own default context can be small: raise it
     # with OLLAMA_CONTEXT_LENGTH or a Modelfile `num_ctx`, then set this to match.
@@ -53,12 +58,32 @@ class OpenAICompatProvider:
         self.client = client
         self.config = config
         self.id = id
+        if config.tool_calling not in ("native", "text"):
+            raise ValueError("tool_calling must be 'native' or 'text'")
         self.model = config.model
         self.clearance = clearance
         self.context_window = config.context_window
         self.server_compaction = False
 
     # -- rendering ----------------------------------------------------------
+    def render_text_mode(self, system: str, tools: list[Tool], transcript: list[Message]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = [{"role": "system", "content": system + text_tools.tool_prompt(tools)}]
+        for m in effective_view(transcript):
+            if isinstance(m, UserMessage):
+                out.append({"role": "user", "content": m.text})
+            elif isinstance(m, AssistantMessage):
+                out.append({"role": "assistant", "content": text_tools.render_calls(m.text, m.tool_calls) or "(no output)"})
+            elif isinstance(m, ToolResultsMessage):
+                out.append({"role": "user", "content": text_tools.render_results(m.results)})
+        # Chat templates of many local models require alternating roles.
+        merged: list[dict[str, Any]] = []
+        for msg in out:
+            if merged and msg["role"] == "user" and merged[-1]["role"] == "user":
+                merged[-1] = {"role": "user", "content": merged[-1]["content"] + "\n\n" + msg["content"]}
+            else:
+                merged.append(msg)
+        return merged
+
     def render(self, system: str, transcript: list[Message]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for m in effective_view(transcript):
@@ -98,9 +123,13 @@ class OpenAICompatProvider:
 
     def request(self, system: str, tools: list[Tool], transcript: list[Message]) -> dict[str, Any]:
         cfg = self.config
-        req: dict[str, Any] = {"model": cfg.model, "messages": self.render(system, transcript)}
-        if tools:
-            req["tools"] = self.tool_definitions(tools)
+        if cfg.tool_calling == "text":
+            req: dict[str, Any] = {"model": cfg.model, "messages": self.render_text_mode(system, tools, transcript),
+                                   "stop": ["<tool_result"]}  # don't let the model invent results
+        else:
+            req = {"model": cfg.model, "messages": self.render(system, transcript)}
+            if tools:
+                req["tools"] = self.tool_definitions(tools)
         if cfg.max_tokens:
             req["max_tokens"] = cfg.max_tokens
         if cfg.temperature is not None:
@@ -130,6 +159,8 @@ class OpenAICompatProvider:
             usage = _usage(getattr(resp, "usage", None))
 
         calls = [_parse_call(i, c) for i, c in enumerate(raw_calls)]
+        if self.config.tool_calling == "text":
+            text, calls = text_tools.parse_tool_calls(text)
         if finish == "length":
             stop = MAX_TOKENS
         elif finish == "content_filter":

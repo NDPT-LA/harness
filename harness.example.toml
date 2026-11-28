@@ -22,6 +22,8 @@ model = "qwen3:14b"           # must support tool calling
 clearance = "restricted"      # local presets default to restricted
 max_tokens = 16384
 reasoning_effort = "low"      # small reasoning models can think past max_tokens otherwise
+# tool_calling = "text"       # for models without native tool calling (e.g. gemma3)
+# context_window = 32768      # enables client-side compaction; match OLLAMA_CONTEXT_LENGTH
 
 # Gemini via its OpenAI-compatible endpoint (free tier at aistudio.google.com/apikey):
 # [providers.gemini]

@@ -39,6 +39,7 @@ Regexes miss paraphrased secrets, so treat path rules and the session floor as t
 ## Features
 
 - **Any model.** Claude (with adaptive thinking, effort, prompt caching, compaction and refusal fallbacks), or any OpenAI-compatible chat endpoint with tool calling, including the reasoning stream from local reasoning models.
+- **Models without tool calling.** `tool_calling = "text"` describes the tools in the system prompt and parses `<tool_call>{json}</tool_call>` blocks out of the reply, the way mini-swe-agent and OpenHands do. A stop sequence keeps the model from inventing results, and malformed blocks go back to the model as errors so it can fix its format.
 - **Coding tools.** `read_file`, `list_dir`, `grep`, `glob`, `edit_file` (exact-string replace that must match once), `write_file` and `run_shell`.
 - **Project instructions.** `~/.harness/AGENTS.md` and `<workspace>/AGENTS.md` go into the system prompt. A nested `AGENTS.md` is added to a tool result the first time a tool touches its directory, so the system prompt (and the prompt cache) never changes mid-session.
 - **Sessions.** Every message is appended to `.harness/sessions/<id>.jsonl` (owner-only permissions, fsync'd), so `--resume last` or `--resume <id>` continues a session, including its sensitivity level. `--sessions` lists them.
@@ -185,6 +186,7 @@ End-to-end runs (read a file, write and run code, cloud→local escalation on a 
 | `qwen3:1.7b`, `qwen3:4b` | Ollama | 4/4 | use `reasoning_effort = "low"`, or the model can think past `max_tokens` |
 | `qwen3.5:2b`, `gemma4:e4b` | Ollama | 4/4 | |
 | `llama3.2:3b` | Ollama | 3/4 | sometimes describes code instead of calling the tool; do not set `reasoning_effort` |
+| `gemma3:4b` | Ollama, `tool_calling = "text"` | read, write and run | no native tool support (Ollama returns 400); works in text mode and recovered from its own malformed call |
 | `gemini-3.8-flash`, `gemini-3.5-flash` | Gemini API (OpenAI endpoint) | pass | free tier: about 20 requests/day per model; tool calls carry thought signatures that are echoed back |
 
 With Gemini as the cloud provider and `qwen3:4b` as the local one, reading `.env` moved the session to Ollama mid-task. Gemini received three requests, and none of them contained the secret.
