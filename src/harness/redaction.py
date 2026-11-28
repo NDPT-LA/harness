@@ -138,6 +138,13 @@ class RedactingProvider:
                            for c in turn.tool_calls]
         return turn
 
+    def request(self, system: str, tools: list, transcript: list[Message]) -> dict:
+        """The request as it would be sent (masked), e.g. for a dry-run replay.
+        Defined here so `__getattr__` cannot hand out the inner, unmasked one."""
+        keep = self.inner.clearance
+        return self.inner.request(self.redactor.redact(system, keep), tools,
+                                  [self._redact_message(m) for m in transcript])
+
     def count_tokens(self, system: str, tools: list, transcript: list[Message]) -> int | None:
         keep = self.inner.clearance
         return self.inner.count_tokens(self.redactor.redact(system, keep), tools,

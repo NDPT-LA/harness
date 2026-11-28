@@ -90,6 +90,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 
 - OpenTelemetry spans (`[telemetry]`, extra `otel`) for tasks, model requests and tool calls, using the GenAI semantic conventions. They carry metadata only (model, tokens, tool names, sensitivity level) and never content.
 - Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
+- Turn replay (`harness-eval replay <session> --turn N --provider P`). It re-asks one turn of a saved session with another model or system prompt, or with `--dry` shows the exact (masked) request. Nothing is executed, and the session's sensitivity level still limits which providers can be used.
 - An evaluation suite graded by code, with hidden tests, reference solutions and run-to-run comparison.
 
 ---
@@ -397,6 +398,7 @@ src/harness/
   offload.py          long tool results: head + tail + read_output
   semantic.py         local-embedding semantic search
   telemetry.py        OpenTelemetry spans (metadata only)
+  replay.py           re-ask one turn of a saved session
   mcp_client.py       MCP servers as tools
   skills.py           SKILL.md discovery and loading
   subagents.py        delegate tool

@@ -53,6 +53,54 @@ def _no_human(*_a, **_k) -> str:
     return "Not approved: no human is available in an eval run to approve this action."
 
 
+def _replay(args) -> None:
+    import json as _json
+
+    from harness.instructions import render_instructions
+    from harness.replay import assistant_turns, describe, pick_provider, point
+    from harness.sessions import SessionStore
+
+    store = SessionStore(args.sessions)
+    sid = args.session
+    if sid == "last":
+        listed = store.list()
+        if not listed:
+            raise SystemExit("no saved sessions")
+        sid = listed[0].id
+    data = store.load(sid)
+    turns = assistant_turns(data.transcript)
+    if not args.turn:
+        print(f"session {sid}: {len(turns)} assistant turn(s), level {data.level}")
+        for n, i in enumerate(turns, 1):
+            m = data.transcript[i]
+            print(f"  {n:>3}  {describe(m.text, m.tool_calls).splitlines()[0][:110]}")
+        return
+    load_dotenv(args.env_file)
+    cfg = load_config(args.config, {args.provider: {"model": args.model}} if args.provider and args.model else None)
+    p = point(data, args.turn)
+    try:
+        provider = pick_provider(cfg.router, data, args.provider)
+    except PermissionError as exc:
+        raise SystemExit(str(exc))
+    ws = Path(data.meta.get("workspace") or ".")
+    if args.system:
+        system = Path(args.system).read_text()
+    else:
+        system = DEFAULT_SYSTEM + render_instructions(load_instructions(ws) if ws.is_dir() else [])
+    tools = list(default_registry(Workspace(ws if ws.is_dir() else Path.cwd())).tools.values())
+    if args.dry:
+        print(_json.dumps(provider.request(system, tools, p.prefix), ensure_ascii=False, indent=1, default=str))
+        return
+    print(f"replaying turn {args.turn} of {sid} ({len(p.prefix)} messages before it) on "
+          f"{provider.id}:{provider.model}\n")
+    print("--- original " + "-" * 50)
+    print(describe(p.original.text, p.original.tool_calls))
+    turn = provider.complete(system, tools, p.prefix, None)
+    print("--- replay " + "-" * 52)
+    print(describe(turn.text, turn.tool_calls))
+    print(f"\n[{turn.stop} | in={turn.usage.input_tokens} out={turn.usage.output_tokens}]")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run and compare harness evals.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -95,6 +143,17 @@ def main() -> None:
     show = sub.add_parser("show", help="Print a run's summary.")
     show.add_argument("run")
 
+    rp = sub.add_parser("replay", help="Re-ask one turn of a saved session (nothing is executed).")
+    rp.add_argument("session", help="Session id, or 'last'.")
+    rp.add_argument("--turn", type=int, help="Assistant turn to replay (1-based; default: list the turns).")
+    rp.add_argument("--provider", help="Provider id (must be cleared for the session's level).")
+    rp.add_argument("--model", help="Override that provider's model.")
+    rp.add_argument("--system", help="System prompt file (default: the built-in one + the workspace's AGENTS.md).")
+    rp.add_argument("--dry", action="store_true", help="Print the request that would be sent; call nothing.")
+    rp.add_argument("--config", default="harness.toml")
+    rp.add_argument("--env-file", default=".env")
+    rp.add_argument("--sessions", default=".harness/sessions")
+
     args = parser.parse_args()
     if args.cmd == "list":
         for t in load_tasks(args.tasks, holdout=None):
@@ -105,6 +164,9 @@ def main() -> None:
         return
     if args.cmd == "show":
         print((Path(args.run) / "summary.md").read_text())
+        return
+    if args.cmd == "replay":
+        _replay(args)
         return
 
     load_dotenv(args.env_file)
