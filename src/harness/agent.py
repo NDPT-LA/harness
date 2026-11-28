@@ -25,6 +25,7 @@ Invariants this loop keeps:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
@@ -224,25 +225,47 @@ class Agent:
 
     # -- tool execution ---------------------------------------------------
     def _run_tools(self, content: list[Any]) -> list[dict[str, Any]]:
-        results = []
-        for block in content:
-            if getattr(block, "type", None) != "tool_use":
-                continue
+        calls = [b for b in content if getattr(b, "type", None) == "tool_use"]
+
+        # 1. Approvals, one at a time and in order (they may prompt a human).
+        outcomes: dict[str, tuple[str, bool]] = {}
+        approved: list[Any] = []
+        for block in calls:
             tool = self.tools.get(block.name)
             self.trace.log("tool_call", name=block.name, input=block.input)
             verdict = self.approver(block.name, block.input) if tool and tool.requires_approval else True
-            if verdict is not True:
-                outcome_text = verdict if isinstance(verdict, str) else (
-                    "The user denied this tool call. Ask or try another approach.")
-                is_error = True
-                self.trace.log("denied", name=block.name, reason=outcome_text)
+            if verdict is True:
+                approved.append(block)
             else:
-                outcome = self.tools.run(block.name, block.input)
-                outcome_text, is_error = outcome.content, outcome.is_error
-            self.trace.log("tool_result", name=block.name, is_error=is_error, content=outcome_text)
+                reason = verdict if isinstance(verdict, str) else (
+                    "The user denied this tool call. Ask or try another approach.")
+                outcomes[block.id] = (reason, True)
+                self.trace.log("denied", name=block.name, reason=reason)
+
+        # 2. Execute. Parallel-safe tools (e.g. sub-agents) run concurrently;
+        #    everything else runs sequentially, in the order the model asked.
+        def execute(block: Any) -> None:
+            outcome = self.tools.run(block.name, block.input)
+            outcomes[block.id] = (outcome.content, outcome.is_error)
+
+        parallel = [b for b in approved if getattr(self.tools.get(b.name), "parallel_safe", False)]
+        for block in approved:
+            if block not in parallel:
+                execute(block)
+        if len(parallel) > 1:
+            with ThreadPoolExecutor(max_workers=min(8, len(parallel))) as pool:
+                list(pool.map(execute, parallel))
+        elif parallel:
+            execute(parallel[0])
+
+        # 3. One tool_result per tool_use, in the original order, in ONE message.
+        results = []
+        for block in calls:
+            text, is_error = outcomes[block.id]
+            self.trace.log("tool_result", name=block.name, is_error=is_error, content=text)
             if self.on_tool:
-                self.on_tool(block.name, block.input, outcome_text, is_error)
-            result = {"type": "tool_result", "tool_use_id": block.id, "content": outcome_text}
+                self.on_tool(block.name, block.input, text, is_error)
+            result = {"type": "tool_result", "tool_use_id": block.id, "content": text}
             if is_error:
                 result["is_error"] = True
             results.append(result)

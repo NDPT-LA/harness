@@ -38,6 +38,8 @@ class Tool:
     # Anthropic-defined tools (e.g. memory) send a fixed type instead of a
     # schema; the model already knows their input shape.
     native_definition: dict[str, Any] | None = None
+    # Safe to run concurrently with other calls in the same turn.
+    parallel_safe: bool = False
 
     def definition(self) -> dict[str, Any]:
         if self.native_definition is not None:

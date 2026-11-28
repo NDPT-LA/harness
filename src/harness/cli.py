@@ -12,6 +12,8 @@ from harness.agent import Agent, AgentConfig
 from harness.permissions import PermissionPolicy
 from harness.pricing import cost_usd
 from harness.tools.builtin import DockerShell, LocalShell, Workspace, default_registry
+from harness.subagents import UsageSink, delegate_tool
+from harness.tools.base import ToolRegistry
 from harness.tools.memory import MemoryStore, memory_tool
 from harness.trace import Trace
 
@@ -55,6 +57,7 @@ def main() -> None:
     parser.add_argument("--effort", default=AgentConfig.effort)
     parser.add_argument("--yolo", action="store_true", help="Skip approval prompts (careful).")
     parser.add_argument("--docker", action="store_true", help="Run shell commands in a Docker sandbox.")
+    parser.add_argument("--no-subagents", action="store_true", help="Disable the delegate tool.")
     parser.add_argument("--memory-dir", default=".harness/memory",
                         help="Persistent memory directory ('' to disable).")
     args = parser.parse_args()
@@ -63,14 +66,28 @@ def main() -> None:
     root.mkdir(parents=True, exist_ok=True)
     trace_path = Path("runs") / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 
-    tools = default_registry(Workspace(root), DockerShell() if args.docker else LocalShell())
+    workspace = Workspace(root)
+    tools = default_registry(workspace, DockerShell() if args.docker else LocalShell())
     if args.memory_dir:
         tools.register(memory_tool(MemoryStore(args.memory_dir)))
 
+    client = anthropic.Anthropic().beta.messages
+    config = AgentConfig(model=args.model, effort=args.effort)
+    sink = UsageSink()
+    if not args.no_subagents:
+        def read_only_tools() -> ToolRegistry:
+            full, reg = default_registry(workspace), ToolRegistry()
+            for name in ("list_dir", "read_file"):
+                reg.register(full.tools[name])
+            return reg
+
+        tools.register(delegate_tool(client, read_only_tools, config, sink,
+                                     trace_dir=str(trace_path.with_suffix(""))))
+
     agent = Agent(
-        client=anthropic.Anthropic().beta.messages,
+        client=client,
         tools=tools,
-        config=AgentConfig(model=args.model, effort=args.effort),
+        config=config,
         approver=(lambda *_: True) if args.yolo else PermissionPolicy().approver(ask_approval),
         trace=Trace(trace_path),
         on_delta=print_delta,
@@ -93,10 +110,18 @@ def main() -> None:
                 print("no conversation yet")
             continue
         _last_kind[0] = ""
+        sub_before = sink.usage.input_tokens + sink.usage.output_tokens
+        sub_cost_before = cost_usd(config.model, sink.usage) or 0.0
         result = agent.run(task)
         u = result.usage
         cost = cost_usd(agent.config.model, u)
+        sub_cost = (cost_usd(config.model, sink.usage) or 0.0) - sub_cost_before
+        if cost is not None:
+            cost += sub_cost
         cost_s = f" | ${cost:.4f}" if cost is not None else ""
+        sub_tokens = sink.usage.input_tokens + sink.usage.output_tokens - sub_before
+        if sub_tokens:
+            cost_s += f" (sub-agents: {sub_tokens:,} tok)"
         print(f"\n\n[{result.stop_reason} | turns={result.turns} | in={u.input_tokens} "
               f"cache_read={u.cache_read_input_tokens} cache_write={u.cache_creation_input_tokens} "
               f"out={u.output_tokens}{cost_s}]")

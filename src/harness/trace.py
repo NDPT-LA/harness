@@ -7,6 +7,7 @@ odd, the trace is how you find out why.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 class Trace:
     def __init__(self, path: str | Path | None):
         self.path = Path(path) if path else None
+        self._lock = threading.Lock()
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -22,5 +24,5 @@ class Trace:
         if not self.path:
             return
         record = {"ts": time.time(), "event": event, **data}
-        with self.path.open("a") as f:
+        with self._lock, self.path.open("a") as f:
             f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
