@@ -485,6 +485,22 @@ class Agent:
                 sp.set_attribute("harness.cost_usd", r.cost_usd)
             return r
 
+    def user_turns(self) -> list[int]:
+        """Transcript positions of the user's own tasks (not harness notes)."""
+        return [i for i, m in enumerate(self.transcript)
+                if isinstance(m, UserMessage) and not m.text.startswith("[Stop hook]")]
+
+    def branch(self, upto: int, session: Any = None) -> None:
+        """Continue from transcript[:upto] (a user-turn boundary), writing to
+        `session` from now on. The level never goes down."""
+        if upto not in self.user_turns() and upto != len(self.transcript):
+            raise ValueError("a branch must start at a user turn")
+        self.transcript = self.transcript[:upto]
+        self.session = session
+        self._files_changed = []
+        self.pending_notes.append("the conversation was branched: messages after this point in the old "
+                                  "branch are gone, but files may still reflect them; re-read before editing.")
+
     def cancel(self) -> None:
         """Stop the running task from another thread: the model stream is cut
         at the next chunk, running commands are killed, and run() returns

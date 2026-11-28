@@ -38,6 +38,7 @@ from harness.tools.memory import MemoryStore, memory_tool
 from harness.tools.todo import TodoList, todo_tool
 from harness.tools.todo import install as install_todo
 from harness.trace import Trace
+from harness.transcript import UserMessage
 from harness.verify import from_config as verify_gate
 
 DIM, BOLD, RESET = "\033[2m", "\033[1m", "\033[0m"
@@ -285,7 +286,8 @@ def main() -> None:
         print("loaded project instructions (AGENTS.md)")
     hooks.fire("SessionStart")
     print(f"mode: {policy.mode}  checkpoints: {'on' if checkpointer else 'off'}")
-    print("commands: /mode [default|auto-edit|plan|yolo]  /checkpoints  /restore N  /best N task  /tokens  /level  "
+    print("commands: /mode [default|auto-edit|plan|yolo]  /checkpoints  /restore N  /history  /fork N  /best N task  "
+          "/tokens  /level  "
           "Ctrl-C interrupts  Ctrl-D quits")
     verify_cmd = cfg.raw.get("verify", {}).get("command")
 
@@ -393,6 +395,33 @@ def handle_command(task: str, agent: Agent, policy: PermissionPolicy, checkpoint
             best(int(parts[1]), parts[2])
         except KeyboardInterrupt:
             print("\n[interrupted]")
+        return True
+    if task == "/history":
+        for n, i in enumerate(agent.user_turns(), 1):
+            m = agent.transcript[i]
+            text = m.text.splitlines()[0][:90] if isinstance(m, UserMessage) and m.text else ""
+            print(f"  {n:>3}  {text}")
+        print("" if agent.user_turns() else "no turns yet")
+        return True
+    if task.startswith("/fork"):
+        parts = task.split()
+        turns = agent.user_turns()
+        if len(parts) != 2 or not parts[1].isdigit() or not 1 <= int(parts[1]) <= len(turns):
+            print(f"usage: /fork N   (1..{len(turns)}, see /history): continue in a new session from just "
+                  "before your turn N; this session stays as it is")
+            return True
+        upto = turns[int(parts[1]) - 1]
+        old = agent.session
+        store = SessionStore(old.path.parent) if old else SessionStore()
+        meta = {}
+        if old and old.path.exists():
+            meta = {k: v for k, v in store.load(old.id).meta.items() if k not in ("type", "ts")}
+        new = store.fork(agent.transcript, upto, agent.level, agent.residual,
+                         **{**meta, "forked_from": old.id if old else None, "fork_turn": int(parts[1])})
+        agent.branch(upto, new)
+        print(f"branched before turn {parts[1]}: new session {new.id}"
+              + (f" (the old one is still there: --resume {old.id})" if old else "")
+              + ("\nfiles were not rolled back; use /checkpoints and /restore N for that" if checkpointer else ""))
         return True
     if task == "/level":
         print(f"conversation level: {agent.level}")

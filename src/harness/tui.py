@@ -271,7 +271,7 @@ def run_tui(agent: Agent, broker: ApprovalBroker, root: Path, handle_command: Ca
     session: PromptSession = PromptSession(message, bottom_toolbar=toolbar, key_bindings=kb,
                                            history=FileHistory(str(history)), refresh_interval=0.5)
     console.print("[bold]harness[/bold]  type a task; messages typed while it works are queued.  "
-                  "/mode /level /tokens /checkpoints /restore N", markup=True)
+                  "/mode /level /tokens /history /fork N /checkpoints /restore N", markup=True)
     with patch_stdout(raw=True):
         while True:
             try:

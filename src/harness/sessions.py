@@ -133,6 +133,18 @@ class SessionStore:
                 residual = max(residual, Level(ev.get("residual", ev["level"])))
         return SessionData(path.stem, meta, transcript, level, reason, residual)
 
+    def fork(self, transcript: list[Message], upto: int, level: Level, residual: Level,
+             **meta: Any) -> SessionWriter:
+        """A new session holding transcript[:upto]; the source is untouched.
+        The branch keeps the source's level: what was seen stays seen, even
+        if the part that raised it is cut off (it may have been summarised
+        into earlier messages, or influenced them)."""
+        writer = self.create(**meta)
+        for m in transcript[:upto]:
+            writer.message(m)
+        writer.level(level, f"forked from {meta.get('forked_from', '?')}", residual)
+        return writer
+
     def writer_for(self, session_id: str) -> SessionWriter:
         return SessionWriter(self.path(session_id))
 

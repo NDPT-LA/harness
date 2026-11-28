@@ -97,6 +97,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 ### Operations
 
 - OpenTelemetry spans (`[telemetry]`, extra `otel`) for tasks, model requests and tool calls, using the GenAI semantic conventions. They carry metadata only (model, tokens, tool names, sensitivity level) and never content.
+- Session branching: `/history` lists your turns, and `/fork N` continues in a new session from just before turn N. The old branch stays resumable, and the sensitivity level carries over.
 - Session logs with crash-safe resume, JSONL traces, and token and cost accounting.
 - Terminal UI (`harness --tui`, extra `tui`). Messages typed while the agent works are queued, Esc interrupts, approvals show a coloured diff (or the command) and offer *always allow this tool*, and a status bar shows the provider, sensitivity level, queue and tokens.
 - A gateway (`harness-gateway`) that gives other agents the same protection. It is an OpenAI- and Anthropic-compatible proxy that classifies every request, routes it to a cleared provider (translating between the two APIs if needed), masks data on the way out and restores it on the way back, including in streamed text.
