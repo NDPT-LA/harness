@@ -122,6 +122,8 @@ class RunResult:
     cost_usd: float | None  # None if any provider's price is unknown
     level: Level
     providers_used: list[str] = field(default_factory=list)
+    # A Stop gate still refused when its retries ran out (e.g. tests still fail).
+    unresolved: str = ""
 
 
 class Agent:
@@ -474,11 +476,12 @@ class Agent:
         last_text, turns, stop_blocks = "", 0, 0
         self._files_changed = []
 
-        def result(stop: str, fire: bool = True) -> RunResult:
+        def result(stop: str, fire: bool = True, unresolved: str = "") -> RunResult:
             if fire:
                 self.hooks.fire("Stop", stop_reason=stop, last_message=last_text,
                                 files_changed=list(self._files_changed), stop_hook_active=stop_blocks > 0)
-            return RunResult(last_text, stop, turns, usage, cost if cost_known else None, self.level, used)
+            return RunResult(last_text, stop, turns, usage, cost if cost_known else None, self.level, used,
+                             unresolved)
 
         while turns < self.config.max_turns:
             try:
@@ -551,7 +554,7 @@ class Agent:
                     continue
                 if gate.block:
                     self.trace.log("stop_gate_exhausted", attempts=stop_blocks, reason=gate.reason)
-                return result(stop, fire=False)
+                return result(stop, fire=False, unresolved=gate.reason if gate.block else "")
             return result(stop)
 
         self.trace.log("max_turns_reached", turns=turns)

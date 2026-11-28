@@ -16,6 +16,7 @@ from harness.attempts import best_of
 from harness.hooks import HookManager
 from harness.verify import from_config as verify_gate
 from harness.instructions import load_instructions
+from harness.lessons import LessonBook, attach as attach_lessons
 from harness.mcp_client import load_mcp
 from harness.netproxy import EgressProxy
 from harness.skills import discover_skills, skill_tool, skills_index
@@ -238,6 +239,8 @@ def main() -> None:
     )
     if review:
         review.lead = agent
+    if cfg.raw.get("lessons", {}).get("enabled", False):
+        attach_lessons(agent, LessonBook(cfg.raw["lessons"].get("path", ".harness/lessons.jsonl")))
     if resumed:
         agent.restore(resumed)
     providers = ", ".join(f"{p.id}:{p.model}({p.clearance})" for p in cfg.router.providers)

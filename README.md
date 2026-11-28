@@ -86,6 +86,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Skills (`SKILL.md`) with progressive disclosure.
 - Sub-agents with isolated context and read-only tools, run in parallel. Sub-agents that may write (`delegate_edit`) work in their own copy of the workspace and hand back a diff. The lead applies it with `apply_changes` (approval and checkpoints apply), and a change set is refused if its files changed in the meantime.
 - Persistent memory across sessions.
+- Lessons from failures (`[lessons]`). After a run that got stuck or ended with a gate still failing, the model writes one general lesson. Relevant lessons are added to later tasks, together with the sensitivity level they were learned at.
 
 ### Operations
 
@@ -409,6 +410,7 @@ src/harness/
   subagents.py        delegate tool
   evals.py            evaluation runner, grading, comparison
   optimize.py         eval-driven system-prompt optimisation
+  lessons.py          lessons learned from failed runs
   pricing.py · trace.py · dotenv.py
   serve.py            MCP (stdio) and HTTP service mode
   cli.py · eval_cli.py
