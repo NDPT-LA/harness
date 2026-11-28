@@ -16,6 +16,11 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: "3.11"
+      # ripgrep: grep's fast path (tests compare it with the Python scan)
+      - run: sudo apt-get install -y ripgrep
+        if: runner.os == 'Linux'
+      - run: brew install ripgrep
+        if: runner.os == 'macOS'
       - run: uv sync --all-extras
       # Offline suite: scripted fake clients, no model calls. It also checks
       # that every eval task fails untouched and passes with its solution.

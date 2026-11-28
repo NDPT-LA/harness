@@ -125,3 +125,22 @@ def test_grep_glob_accepts_paths_and_names(tmp_path):
     both = r.run("grep", {"pattern": "MAX_", "glob": "app/**/*.py"}, ToolContext()).content
     assert "app/cli.py" in both  # ** matches zero directories too
     assert r.run("grep", {"pattern": "MAX_", "glob": "src/**/*.py"}, ToolContext()).content == "(no matches)"
+
+
+def test_ripgrep_and_python_scan_agree(tmp_path, monkeypatch):
+    import pytest
+
+    from harness.tools import builtin
+
+    if not builtin._rg_binary():
+        pytest.skip("ripgrep not installed")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("def get_usr(x):\n    return x\n")
+    (tmp_path / "src" / "b.txt").write_text("get_usr here\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "c.py").write_text("get_usr\n")
+    reg = builtin.default_registry(builtin.Workspace(tmp_path))
+    fast = reg.run("grep", {"pattern": r"get_usr(?=\()", "glob": "*.py"}).content
+    monkeypatch.setattr(builtin, "_rg_binary", lambda: None)
+    slow = reg.run("grep", {"pattern": r"get_usr(?=\()", "glob": "*.py"}).content
+    assert fast == slow == "src/a.py:1: def get_usr(x):"

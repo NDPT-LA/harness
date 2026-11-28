@@ -153,6 +153,60 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout: int) -
             _LIVE.discard(proc)
 
 
+def _rg_binary() -> str | None:
+    import shutil
+
+    path = shutil.which("rg")
+    return path if path and os.access(path, os.X_OK) else None
+
+
+def _ripgrep(workspace: "Workspace", base: Path, args: Any) -> tuple[list[str], bool] | None:
+    """grep through ripgrep when it is installed (much faster on large trees).
+    Same semantics as the Python scan: hidden and ignored files included,
+    SKIP_DIRS excluded, Python-compatible regexes via PCRE2 when available.
+    Returns None to fall back to the Python scan (no rg, or rg rejected the
+    pattern)."""
+    rg = _rg_binary()
+    if not rg:
+        return None
+    cmd = [rg, "--line-number", "--no-heading", "--color", "never", "--hidden", "--no-ignore"]
+    if args.ignore_case:
+        cmd.append("--ignore-case")
+    for d in SKIP_DIRS:
+        cmd += ["--glob", f"!**/{d}/**"]
+    if args.glob:
+        cmd += ["--glob", args.glob if "/" in args.glob else f"**/{args.glob}"]
+    cmd += ["--pcre2", "-e", args.pattern, "--", str(base)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60)
+        if proc.returncode == 2 and "pcre2" in proc.stderr.lower():  # rg built without PCRE2
+            cmd.remove("--pcre2")
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    hits, truncated = [], False
+
+    def order(line: str) -> tuple[str, int]:
+        path, _, rest = line.partition(":")
+        n = rest.partition(":")[0]
+        return path, int(n) if n.isdigit() else 0
+
+    for line in sorted(proc.stdout.splitlines(), key=order):
+        path, _, rest = line.partition(":")
+        try:
+            rel = workspace.rel(Path(path).resolve())
+        except ValueError:
+            continue
+        if len(hits) >= args.max_results:
+            truncated = True
+            break
+        lineno, _, text = rest.partition(":")
+        hits.append(f"{rel}:{lineno}: {text[:300]}")
+    return hits, truncated
+
+
 class ShellRunner(Protocol):
     def argv(self, command: str, root: Path) -> list[str]: ...
 
@@ -387,6 +441,17 @@ def default_registry(workspace: Workspace, shell: ShellRunner | None = None) -> 
             rx = re.compile(args.pattern, re.IGNORECASE if args.ignore_case else 0)
         except re.error as exc:
             raise ToolError(f"Invalid regex: {exc}")
+        fast = _ripgrep(workspace, base, args)
+        if fast is not None:
+            hits, truncated = fast
+            level = 0
+            if ctx.path_level:
+                for rel in {h.split(":", 1)[0] for h in hits}:
+                    level = max(level, ctx.path_level(rel))
+            out = "\n".join(hits) or "(no matches)"
+            if truncated:
+                out += f"\n...[stopped at {args.max_results} matches; narrow the pattern or path]"
+            return ToolOutcome(_truncate(out, workspace.max_output), level=level)
         files = [base] if base.is_file() else list(workspace.iter_files(base))
         hits, level, truncated = [], 0, False
         for f in files:
