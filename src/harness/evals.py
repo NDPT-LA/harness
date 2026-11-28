@@ -14,6 +14,7 @@ A task is a folder:
     expect_stop = ["end_turn"]    # optional: allowed stop reasons
     max_turns = 20
     tags = ["coding"]
+    holdout = false               # true: only run with --holdout (final checks)
 
 Grading is code, not a model: hidden tests run against the workspace the
 agent left behind ({workspace}, {task}, {python} are substituted; the check
@@ -59,20 +60,28 @@ class EvalTask:
     # For validating the task itself: the answer a correct agent would give.
     # (A correct workspace lives in the task's solution/ folder.)
     reference_answer: str = ""
+    # Held out: never used while tuning prompts or tools, only for a final
+    # check (otherwise the suite gets "learned" and stops measuring anything).
+    holdout: bool = False
 
 
-def load_tasks(root: str | Path, select: list[str] | None = None, tags: list[str] | None = None) -> list[EvalTask]:
+def load_tasks(root: str | Path, select: list[str] | None = None, tags: list[str] | None = None,
+               holdout: bool | None = False) -> list[EvalTask]:
+    """holdout: False = tuning tasks only (default), True = held-out tasks
+    only, None = all. Tasks named in `select` are always included."""
     tasks = []
     for toml in sorted(Path(root).glob("*/task.toml")):
         d = tomllib.loads(toml.read_text())
         unknown = set(d) - {"prompt", "check", "answer_regex", "expect_stop", "max_turns", "timeout_s", "tags",
-                            "reference_answer"}
+                            "reference_answer", "holdout"}
         if unknown:
             raise ValueError(f"{toml}: unknown key(s) {sorted(unknown)}")
         t = EvalTask(toml.parent.name, toml.parent.resolve(), d["prompt"], d.get("check"), d.get("answer_regex"),
                      d.get("expect_stop", ["end_turn"]), d.get("max_turns", 20), d.get("timeout_s"),
-                     d.get("tags", []), d.get("reference_answer", ""))
+                     d.get("tags", []), d.get("reference_answer", ""), bool(d.get("holdout", False)))
         if select and t.name not in select:
+            continue
+        if not select and holdout is not None and t.holdout != holdout:
             continue
         if tags and not set(tags) & set(t.tags):
             continue

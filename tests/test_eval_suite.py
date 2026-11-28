@@ -10,7 +10,7 @@ from harness.agent import Agent
 from harness.evals import compare, load_tasks, run_suite, validate_task
 from harness.tools.builtin import Workspace, default_registry
 
-TASKS = load_tasks(Path(__file__).parent.parent / "evals" / "tasks")
+TASKS = load_tasks(Path(__file__).parent.parent / "evals" / "tasks", holdout=None)
 
 
 @pytest.mark.parametrize("task", TASKS, ids=[t.name for t in TASKS])

@@ -63,6 +63,8 @@ def main() -> None:
     run.add_argument("--tasks", default="evals/tasks", help="Directory of task folders.")
     run.add_argument("--task", action="append", help="Only this task (repeatable).")
     run.add_argument("--tag", action="append", help="Only tasks with this tag (repeatable).")
+    run.add_argument("--holdout", action="store_true", help="Run the held-out tasks (never used for tuning).")
+    run.add_argument("--all", action="store_true", help="Run tuning and held-out tasks.")
     run.add_argument("--trials", type=int, default=1)
     run.add_argument("--config", default="harness.toml")
     run.add_argument("--env-file", default=".env")
@@ -92,8 +94,8 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.cmd == "list":
-        for t in load_tasks(args.tasks):
-            print(f"{t.name:28} [{', '.join(t.tags)}]  {t.prompt[:70]}")
+        for t in load_tasks(args.tasks, holdout=None):
+            print(f"{t.name:28} {'(holdout) ' if t.holdout else ''}[{', '.join(t.tags)}]  {t.prompt[:70]}")
         return
     if args.cmd == "compare":
         print(compare(args.a, args.b))
@@ -111,7 +113,7 @@ def main() -> None:
         cfg.router.get(args.provider)
         cfg.router.default = args.provider
     provider = cfg.router.default_provider
-    tasks = load_tasks(args.tasks, args.task, args.tag)
+    tasks = load_tasks(args.tasks, args.task, args.tag, holdout=None if args.all else args.holdout)
     if not tasks:
         raise SystemExit("no tasks selected")
 
