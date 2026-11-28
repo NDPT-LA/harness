@@ -1,34 +1,9 @@
 """Offline tests: a scripted fake client stands in for the Claude API."""
 
-from types import SimpleNamespace as NS
+from fakes import FakeClient, resp, text, tool_use
 
 from harness.agent import Agent, AgentConfig
 from harness.tools.builtin import Workspace, default_registry
-
-
-def text(t):
-    return NS(type="text", text=t)
-
-
-def tool_use(id_, name, input_):
-    return NS(type="tool_use", id=id_, name=name, input=input_)
-
-
-def resp(stop_reason, *content):
-    return NS(stop_reason=stop_reason, content=list(content),
-              usage=NS(input_tokens=10, output_tokens=5, cache_read_input_tokens=0,
-                       cache_creation_input_tokens=0))
-
-
-class FakeClient:
-    def __init__(self, *responses):
-        self.responses = list(responses)
-        self.requests = []
-
-    def create(self, **kwargs):
-        # Snapshot messages: the agent keeps appending to the same list.
-        self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
-        return self.responses.pop(0)
 
 
 def make_agent(tmp_path, client, **kw):
@@ -42,7 +17,7 @@ def test_plain_answer(tmp_path):
     assert result.turns == 1
     req = client.requests[0]
     assert req["model"] == "claude-opus-5-5"
-    assert req["thinking"] == {"type": "adaptive"}
+    assert req["thinking"]["type"] == "adaptive"
     assert {t["name"] for t in req["tools"]} == {"list_dir", "read_file", "write_file", "run_shell"}
 
 

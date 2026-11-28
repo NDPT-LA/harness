@@ -60,12 +60,18 @@ class MessagesClient(Protocol):
 class AgentConfig:
     model: str = DEFAULT_MODEL
     system: str = DEFAULT_SYSTEM
-    max_tokens: int = 16_000
+    max_tokens: int = 64_000  # high is fine when streaming; non-streaming: keep ~16K
     effort: str = "high"  # low | medium | high | xhigh | max (Opus 5.5 defaults to medium)
     max_turns: int = 30
     # Server-side refusal fallback: if the model declines, the API re-runs the
     # request on a fallback model it picks by refusal category.
     use_fallbacks: bool = True
+    # Stage 1: stream tokens as they are generated instead of waiting for the
+    # whole response. Needed for long outputs (avoids HTTP timeouts) and UX.
+    stream: bool = True
+    # Show a readable summary of the model's reasoning ("summarized") or not ("omitted").
+    thinking_display: str = "summarized"
+    json_retries: int = 2
 
 
 @dataclass
@@ -102,6 +108,7 @@ class Agent:
         approver: Approver = allow_all,
         trace: Trace | None = None,
         on_text: Callable[[str], None] | None = None,
+        on_delta: Callable[[str, str], None] | None = None,
     ):
         self.client = client
         self.tools = tools
@@ -109,6 +116,8 @@ class Agent:
         self.approver = approver
         self.trace = trace or Trace(None)
         self.on_text = on_text
+        # on_delta(kind, chunk): kind is "text" or "thinking"; called per streamed chunk.
+        self.on_delta = on_delta
         self.messages: list[dict[str, Any]] = []
 
     # -- request building -------------------------------------------------
@@ -118,9 +127,9 @@ class Agent:
             "model": cfg.model,
             "max_tokens": cfg.max_tokens,
             "system": cfg.system,
-            "tools": self.tools.definitions(),
+            "tools": self._tool_definitions(),
             "messages": self.messages,
-            "thinking": {"type": "adaptive"},
+            "thinking": {"type": "adaptive", "display": cfg.thinking_display},
             "output_config": {"effort": cfg.effort},
             # Auto prompt caching: caches the longest stable prefix each turn.
             "cache_control": {"type": "ephemeral"},
@@ -129,6 +138,40 @@ class Agent:
             req["betas"] = ["server-side-fallback-2026-07-01"]
             req["fallbacks"] = "default"
         return req
+
+    def _tool_definitions(self) -> list[dict[str, Any]]:
+        defs = self.tools.definitions()
+        if self.config.stream:
+            # Eager input streaming: tool input JSON streams as it is generated
+            # instead of being buffered + validated server-side. The price: we
+            # must validate it ourselves - which ToolRegistry.run already does.
+            defs = [{**d, "eager_input_streaming": True} for d in defs]
+        return defs
+
+    # -- model call -------------------------------------------------------
+    def _call_model(self) -> Any:
+        if not self.config.stream:
+            return self.client.create(**self._request())
+        attempts = 0
+        while True:
+            try:
+                with self.client.stream(**self._request()) as stream:
+                    for event in stream:
+                        if event.type == "content_block_delta" and self.on_delta:
+                            if event.delta.type == "text_delta":
+                                self.on_delta("text", event.delta.text)
+                            elif event.delta.type == "thinking_delta":
+                                self.on_delta("thinking", event.delta.thinking)
+                    return stream.get_final_message()
+            except ValueError:
+                # The SDK could not parse a streamed tool input at all. The
+                # tool_use block never completed, so there is no id to answer:
+                # re-issue the same turn (bounded). API errors are not
+                # ValueError and propagate untouched.
+                attempts += 1
+                self.trace.log("json_retry", attempt=attempts)
+                if attempts > self.config.json_retries:
+                    raise
 
     # -- tool execution ---------------------------------------------------
     def _run_tools(self, content: list[Any]) -> list[dict[str, Any]]:
@@ -161,7 +204,7 @@ class Agent:
 
         while turns < self.config.max_turns:
             turns += 1
-            response = self.client.create(**self._request())
+            response = self._call_model()
             usage.add(getattr(response, "usage", None))
             self.messages.append({"role": "assistant", "content": response.content})
             text = _text_of(response.content)

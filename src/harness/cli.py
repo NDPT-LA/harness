@@ -9,16 +9,30 @@ from pathlib import Path
 from typing import Any
 
 from harness.agent import Agent, AgentConfig
+from harness.pricing import cost_usd
 from harness.tools.builtin import Workspace, default_registry
 from harness.trace import Trace
 
 
 def ask_approval(name: str, tool_input: dict[str, Any]) -> bool:
+    _last_kind[0] = ""
     preview = json.dumps(tool_input, ensure_ascii=False, indent=2)
     if len(preview) > 1500:
         preview = preview[:1500] + "\n..."
     print(f"\n[approval] {name}\n{preview}")
     return input("Allow? [y/N] ").strip().lower() in {"y", "yes"}
+
+
+DIM, RESET = "\033[2m", "\033[0m"
+_last_kind: list[str] = [""]
+
+
+def print_delta(kind: str, chunk: str) -> None:
+    """Stream tokens to the terminal; reasoning summaries are dimmed."""
+    if kind != _last_kind[0]:
+        print(f"\n{DIM}[thinking]{RESET} " if kind == "thinking" else "\nclaude> ", end="")
+        _last_kind[0] = kind
+    print(f"{DIM}{chunk}{RESET}" if kind == "thinking" else chunk, end="", flush=True)
 
 
 def main() -> None:
@@ -41,7 +55,7 @@ def main() -> None:
         config=AgentConfig(model=args.model, effort=args.effort),
         approver=(lambda *_: True) if args.yolo else ask_approval,
         trace=Trace(trace_path),
-        on_text=lambda t: print(f"\nclaude> {t}"),
+        on_delta=print_delta,
     )
     print(f"workspace: {root.resolve()}  trace: {trace_path}  (Ctrl-D to quit)")
     while True:
@@ -52,10 +66,14 @@ def main() -> None:
             return
         if not task:
             continue
+        _last_kind[0] = ""
         result = agent.run(task)
         u = result.usage
-        print(f"\n[{result.stop_reason} | turns={result.turns} | in={u.input_tokens} "
-              f"cache_read={u.cache_read_input_tokens} out={u.output_tokens}]")
+        cost = cost_usd(agent.config.model, u)
+        cost_s = f" | ${cost:.4f}" if cost is not None else ""
+        print(f"\n\n[{result.stop_reason} | turns={result.turns} | in={u.input_tokens} "
+              f"cache_read={u.cache_read_input_tokens} cache_write={u.cache_creation_input_tokens} "
+              f"out={u.output_tokens}{cost_s}]")
 
 
 if __name__ == "__main__":
