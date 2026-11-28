@@ -30,7 +30,7 @@ from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
 from harness.subagents import ChangeStore, UsageSink, apply_changes_tool, delegate_edit_tool, delegate_tool
 from harness.tools.base import ToolRegistry
-from harness.tools.builtin import DockerShell, LocalShell, SeatbeltShell, Workspace, default_registry
+from harness.tools.builtin import Workspace, default_registry, make_shell, resolve_sandbox
 from harness.tools.memory import MemoryStore, memory_tool
 from harness.tools.background import BackgroundManager, register_background_tools
 from harness.tools.todo import TodoList, install as install_todo, todo_tool
@@ -95,7 +95,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["default", "auto-edit", "plan", "yolo"],
                         help="Permission mode (default: [permissions] mode in the config, else default).")
     parser.add_argument("--yolo", action="store_true", help="Same as --mode yolo.")
-    parser.add_argument("--sandbox", choices=["none", "seatbelt", "docker"],
+    parser.add_argument("--sandbox", choices=["auto", "none", "seatbelt", "bubblewrap", "docker"],
                         help="Where shell commands run (default: [sandbox] mode in the config, else none).")
     parser.add_argument("--network", action="store_true", help="Allow network access inside the sandbox.")
     parser.add_argument("--docker", action="store_true", help="Same as --sandbox docker.")
@@ -136,8 +136,7 @@ def main() -> None:
     workspace = Workspace(root, max_output=500_000) if offload else Workspace(root)
     sandbox = "docker" if args.docker else (args.sandbox or cfg.sandbox.get("mode", "none"))
     network = args.network or cfg.sandbox.get("network", False)
-    if sandbox == "seatbelt" and not SeatbeltShell.available():
-        raise SystemExit("seatbelt sandbox needs macOS (/usr/bin/sandbox-exec)")
+    sandbox = resolve_sandbox(sandbox)
     allow_hosts = cfg.sandbox.get("allow_hosts") or []
     proxy = None
     if allow_hosts:
@@ -146,8 +145,10 @@ def main() -> None:
                              "through the proxy)")
         proxy = EgressProxy(list(allow_hosts), on_connect=lambda e: None if e.allowed else print(
             f"\n{BOLD}[network] blocked {e.host}:{e.port} (not in allow_hosts){RESET}")).start()
-    shell = {"none": LocalShell(), "seatbelt": SeatbeltShell(network=network, proxy=proxy),
-             "docker": DockerShell(network=network)}[sandbox]
+    try:
+        shell = make_shell(sandbox, network, proxy)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     tools = default_registry(workspace, shell)
     background = BackgroundManager(workspace, shell)
     register_background_tools(tools, background)

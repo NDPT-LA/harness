@@ -32,7 +32,7 @@ from harness.review import ReviewGate
 from harness.semantic import from_config as semantic_tool
 from harness.subagents import delegate_tool
 from harness.tools.base import ToolRegistry
-from harness.tools.builtin import LocalShell, SeatbeltShell, Workspace, default_registry
+from harness.tools.builtin import Workspace, default_registry, make_shell, resolve_sandbox
 from harness.tools.todo import TodoList, install as install_todo, todo_tool
 from harness.trace import Trace
 from harness.verify import check_gate
@@ -146,7 +146,7 @@ def main() -> None:
     run.add_argument("--env-file", default=".env")
     run.add_argument("--provider", help="Default provider id from the config.")
     run.add_argument("--model", help="Override that provider's model.")
-    run.add_argument("--sandbox", choices=["none", "seatbelt"], default="seatbelt" if SeatbeltShell.available() else "none")
+    run.add_argument("--sandbox", choices=["auto", "none", "seatbelt", "bubblewrap"], default="auto")
     run.add_argument("--subagents", action="store_true", help="Give the agent the delegate tool.")
     run.add_argument("--label", default="", help="Free text saved with the run (e.g. what you changed).")
     run.add_argument("--system", help="System prompt file to use instead of the built-in one (A/B tests).")
@@ -230,7 +230,8 @@ def main() -> None:
             "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts, "todo": args.todo, "review": args.review, "repo_map": args.repo_map, "offload": args.offload, "semantic": args.semantic, "lessons": args.lessons, "secret_guard": not args.no_secret_guard, "diagnostics": args.diagnostics,
             "system": args.system or "built-in",
             "system_sha": hashlib.sha256(system.encode()).hexdigest()[:10]}
-    shell = SeatbeltShell() if args.sandbox == "seatbelt" else LocalShell()
+    args.sandbox = resolve_sandbox(args.sandbox)
+    shell = make_shell(args.sandbox)
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     policy.set_mode("yolo")  # nobody is there to approve; deny rules still hold
 

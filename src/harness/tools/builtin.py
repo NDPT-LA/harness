@@ -322,6 +322,92 @@ class SeatbeltShell:
         ]
 
 
+CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".config", ".docker", ".kube")
+CREDENTIAL_FILES = (".netrc", ".npmrc", ".pypirc")
+
+
+class BubblewrapShell:
+    """Linux sandbox via bubblewrap (`bwrap`, as used by Flatpak and Codex
+    CLI on Linux): the same guarantees as SeatbeltShell, built from mount
+    namespaces instead of a policy file -
+    - the whole filesystem read-only, except the workspace and a private /tmp;
+    - `.git` re-mounted read-only inside the workspace;
+    - credential directories and files replaced by empty ones;
+    - no network unless enabled (a new network namespace has only loopback);
+    - the sandbox dies with the harness, in its own session.
+    The egress allowlist proxy needs Seatbelt: a network namespace cannot
+    reach a proxy on the host's loopback.
+    """
+
+    def __init__(self, network: bool = False, bwrap: str = "bwrap"):
+        self.network = network
+        self.bwrap = bwrap
+
+    @staticmethod
+    def available(bwrap: str = "bwrap") -> bool:
+        import shutil
+
+        exe = shutil.which(bwrap)
+        if not exe:
+            return False
+        try:  # user namespaces can be disabled (e.g. Ubuntu's AppArmor restriction)
+            return subprocess.run([exe, "--ro-bind", "/", "/", "--unshare-all", "true"],
+                                  capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def argv(self, command: str, root: Path) -> list[str]:
+        root = root.resolve()
+        home = Path.home().resolve()
+        args = [self.bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+                "--bind", str(root), str(root)]
+        if (root / ".git").exists():
+            args += ["--ro-bind", str(root / ".git"), str(root / ".git")]
+        for d in CREDENTIAL_DIRS:
+            p = home / d
+            if p.is_dir() and root != p and p not in root.parents:
+                args += ["--tmpfs", str(p)]
+        for f in CREDENTIAL_FILES:
+            if (home / f).is_file():
+                args += ["--ro-bind", "/dev/null", str(home / f)]
+        args += ["--unshare-all"] + (["--share-net"] if self.network else [])
+        args += ["--die-with-parent", "--new-session", "--chdir", str(root), "/bin/sh", "-c", command]
+        return args
+
+
+SANDBOX_MODES = ("auto", "none", "seatbelt", "bubblewrap", "docker")
+
+
+def resolve_sandbox(mode: str) -> str:
+    """'auto': Seatbelt on macOS, bubblewrap on Linux when usable, else none."""
+    if mode != "auto":
+        return mode
+    if SeatbeltShell.available():
+        return "seatbelt"
+    if BubblewrapShell.available():
+        return "bubblewrap"
+    return "none"
+
+
+def make_shell(mode: str, network: bool = False, proxy: Any = None) -> "ShellRunner":
+    mode = resolve_sandbox(mode)
+    if mode not in SANDBOX_MODES:
+        raise ValueError(f"unknown sandbox mode {mode!r}; choose from {', '.join(SANDBOX_MODES)}")
+    if proxy is not None and mode != "seatbelt":
+        raise ValueError("an egress allowlist (allow_hosts) needs the seatbelt sandbox")
+    if mode == "seatbelt":
+        if not SeatbeltShell.available():
+            raise ValueError("seatbelt sandbox needs macOS (/usr/bin/sandbox-exec)")
+        return SeatbeltShell(network=network, proxy=proxy)
+    if mode == "bubblewrap":
+        if not BubblewrapShell.available():
+            raise ValueError("bubblewrap sandbox needs a working `bwrap` (Linux, user namespaces enabled)")
+        return BubblewrapShell(network=network)
+    if mode == "docker":
+        return DockerShell(network=network)
+    return LocalShell()
+
+
 class ListDirInput(BaseModel):
     path: str = Field(".", description="Directory relative to the workspace root.")
 

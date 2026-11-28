@@ -41,7 +41,7 @@ from harness.hooks import HookManager
 from harness.instructions import load_instructions
 from harness.permissions import PermissionPolicy
 from harness.secretguard import install as install_secret_guard
-from harness.tools.builtin import LocalShell, SeatbeltShell, Workspace, default_registry
+from harness.tools.builtin import Workspace, default_registry, make_shell
 from harness.tools.todo import TodoList, install as install_todo, todo_tool
 from harness.trace import Trace
 from harness.verify import from_config as verify_gate
@@ -80,12 +80,13 @@ def build_agent(args) -> Agent:
         cfg.router.get(args.provider)
         cfg.router.default = args.provider
     root = Path(args.workspace).resolve()
-    sandbox = args.sandbox or cfg.sandbox.get("mode", "none")
-    if sandbox == "seatbelt" and not SeatbeltShell.available():
-        raise SystemExit("seatbelt sandbox needs macOS")
+    sandbox = args.sandbox or cfg.sandbox.get("mode", "auto")
     if sandbox == "docker":
-        raise SystemExit("harness-serve supports sandbox none or seatbelt")
-    shell = SeatbeltShell(network=bool(cfg.sandbox.get("network", False))) if sandbox == "seatbelt" else LocalShell()
+        raise SystemExit("harness-serve supports sandbox auto, none, seatbelt or bubblewrap")
+    try:
+        shell = make_shell(sandbox, bool(cfg.sandbox.get("network", False)))
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     tools = default_registry(Workspace(root), shell)
     hooks = HookManager.from_config(cfg.raw.get("hooks", {}), cwd=root)
     if cfg.raw.get("secrets", {}).get("guard", True):
@@ -172,7 +173,7 @@ def main() -> None:
     p.add_argument("--config", default="harness.toml")
     p.add_argument("--env-file", default=".env")
     p.add_argument("--provider")
-    p.add_argument("--sandbox", choices=["none", "seatbelt"])
+    p.add_argument("--sandbox", choices=["auto", "none", "seatbelt", "bubblewrap"])
     p.add_argument("--http", type=int, metavar="PORT", help="Serve HTTP JSON on 127.0.0.1:PORT instead of MCP.")
     p.add_argument("--token", help="Bearer token for HTTP (default: $HARNESS_TOKEN).")
     args = p.parse_args()

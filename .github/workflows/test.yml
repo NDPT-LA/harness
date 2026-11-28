@@ -16,8 +16,11 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: "3.11"
-      # ripgrep: grep's fast path (tests compare it with the Python scan)
-      - run: sudo apt-get install -y ripgrep
+      # ripgrep, and bubblewrap for the Linux sandbox tests (Ubuntu restricts
+      # unprivileged user namespaces through AppArmor; lift that for the runner)
+      - run: |
+          sudo apt-get install -y ripgrep bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
         if: runner.os == 'Linux'
       - run: brew install ripgrep
         if: runner.os == 'macOS'

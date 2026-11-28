@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from fakes import FakeClient, claude, resp, text, tool_use
@@ -142,3 +143,43 @@ def test_bad_config_is_rejected():
         rules_from_config([{"tool": "x", "decision": "allow", "pattren": "typo"}])
     with pytest.raises(ValueError):
         PermissionPolicy(mode="turbo")
+
+
+def test_bubblewrap_argv_has_the_guarantees(tmp_path):
+    from harness.tools.builtin import BubblewrapShell
+
+    (tmp_path / ".git").mkdir()
+    argv = BubblewrapShell().argv("ls", tmp_path)
+    s = " ".join(argv)
+    root = str(tmp_path.resolve())
+    assert argv[:3] == ["bwrap", "--ro-bind", "/"] and f"--bind {root} {root}" in s
+    assert f"--ro-bind {root}/.git {root}/.git" in s and "--unshare-all" in argv and "--share-net" not in argv
+    assert argv[-3:] == ["/bin/sh", "-c", "ls"]
+    assert "--share-net" in BubblewrapShell(network=True).argv("ls", tmp_path)
+
+
+@pytest.mark.skipif(not __import__("harness.tools.builtin", fromlist=["x"]).BubblewrapShell.available(),
+                    reason="needs a working bwrap (Linux)")
+def test_bubblewrap_enforces_workspace_writes_and_network(tmp_path):
+    from harness.tools.builtin import BubblewrapShell
+
+    sh = BubblewrapShell()
+    (tmp_path / ".git").mkdir()
+
+    def run(cmd):
+        return subprocess.run(sh.argv(cmd, tmp_path), capture_output=True, text=True)
+
+    assert run("echo ok > inside.txt").returncode == 0 and (tmp_path / "inside.txt").exists()
+    outside = Path.home() / f".harness-bwrap-escape-{os.getpid()}"
+    assert run(f"touch {outside}").returncode != 0 and not outside.exists()
+    assert run("touch .git/x").returncode != 0
+    assert run("python3 -c \"import socket; socket.create_connection(('1.1.1.1', 80), 3)\"").returncode != 0
+
+
+def test_make_shell_modes():
+    from harness.tools.builtin import LocalShell, make_shell, resolve_sandbox
+
+    assert isinstance(make_shell("none"), LocalShell)
+    assert resolve_sandbox("auto") in ("seatbelt", "bubblewrap", "none")
+    with pytest.raises(ValueError):
+        make_shell("bubblewrap", proxy=object())
