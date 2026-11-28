@@ -173,6 +173,11 @@ def main() -> None:
                      help="Report syntax errors (and [lsp.*] servers from the config) after every edit.")
     run.add_argument("--attempts", type=int, default=1,
                      help="Best-of-N: up to N attempts per trial, keeping the first that passes --verify.")
+    run.add_argument("--cooldown", type=float, default=0, metavar="S",
+                     help="Seconds to pause between trials (keeps a laptop cooler on long local runs).")
+    run.add_argument("--max-minutes", type=float, metavar="M",
+                     help="Start no new trial after M minutes; the run can be resumed.")
+    run.add_argument("--resume", metavar="RUN_DIR", help="Continue an interrupted run (same options).")
     run.add_argument("--out", default="evals/results")
     sub.add_parser("run", parents=[run], help="Run tasks against a provider.")
     opt = sub.add_parser("optimize", parents=[run],
@@ -231,7 +236,7 @@ def main() -> None:
         raise SystemExit("no tasks selected")
 
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{provider.id}-{provider.model}")
-    out_dir = Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
+    out_dir = Path(args.resume) if args.resume else Path(args.out) / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     system = Path(args.system).read_text() if args.system else DEFAULT_SYSTEM
     meta = {"provider": provider.id, "model": provider.model, "sandbox": args.sandbox,
             "subagents": args.subagents, "label": args.label, "verify": args.verify, "attempts": args.attempts,
@@ -309,7 +314,8 @@ def main() -> None:
         _optimize(args, cfg, tasks, make_agent_for, system, out_dir, meta, report, shell)
         return
     results = run_suite(tasks, make_agent_for(system), out_dir, args.trials, meta, report,
-                        attempts=args.attempts, attempt_check=args.verify, shell=shell)
+                        attempts=args.attempts, attempt_check=args.verify, shell=shell,
+                        cooldown_s=args.cooldown, max_minutes=args.max_minutes, on_note=print)
     print()
     print(summarize(results, meta))
     print(f"details: {out_dir}/results.jsonl   traces: {out_dir}/traces/")

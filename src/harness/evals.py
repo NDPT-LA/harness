@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.agent import Agent
+from harness.stats import paired_bootstrap, sign_test, wilson
 
 
 @dataclass
@@ -229,20 +230,46 @@ def run_trial(task: EvalTask, trial: int, make_agent: AgentFactory, out_dir: Pat
 
 def run_suite(tasks: list[EvalTask], make_agent: AgentFactory, out_dir: Path, trials: int = 1,
               meta: dict[str, Any] | None = None, on_result: Callable[[TrialResult], None] | None = None,
-              attempts: int = 1, attempt_check: str | None = None, shell: Any = None) -> list[TrialResult]:
+              attempts: int = 1, attempt_check: str | None = None, shell: Any = None,
+              cooldown_s: float = 0.0, max_minutes: float | None = None,
+              on_note: Callable[[str], None] = lambda _m: None) -> list[TrialResult]:
+    """Trials run round by round (trial 1 of every task, then trial 2 ...),
+    so a run stopped early still covers every task evenly.
+
+    Resuming: if out_dir already holds results, finished (task, trial) pairs
+    are kept and skipped. cooldown_s pauses between trials (a laptop running
+    a local model for hours gets hot); max_minutes stops starting new trials
+    after that long, leaving a valid partial run that can be resumed."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "meta.json").write_text(json.dumps({"started": time.time(), "trials": trials,
-                                                   "tasks": [t.name for t in tasks], **(meta or {})}, indent=1))
-    results = []
+    results = load_results(out_dir) if (out_dir / "results.jsonl").exists() else []
+    done = {(r.task, r.trial) for r in results}
+    if not (out_dir / "meta.json").exists():
+        (out_dir / "meta.json").write_text(json.dumps({"started": time.time(), "trials": trials,
+                                                       "tasks": [t.name for t in tasks], **(meta or {})}, indent=1))
+    elif done:
+        on_note(f"resuming: {len(done)} trial(s) already done")
+    start, first = time.time(), True
+    stopped = False
     with (out_dir / "results.jsonl").open("a") as f:
-        for task in tasks:
-            for i in range(1, trials + 1):
+        for i in range(1, trials + 1):
+            for task in tasks:
+                if (task.name, i) in done:
+                    continue
+                if max_minutes is not None and time.time() - start > max_minutes * 60:
+                    stopped = True
+                    break
+                if cooldown_s and not first:
+                    time.sleep(cooldown_s)
+                first = False
                 res = run_trial(task, i, make_agent, out_dir, attempts, attempt_check, shell)
                 results.append(res)
                 f.write(json.dumps(asdict(res), ensure_ascii=False) + "\n")
                 f.flush()
                 if on_result:
                     on_result(res)
+            if stopped:
+                on_note(f"stopped after {max_minutes} min; resume with --resume {out_dir}")
+                break
     (out_dir / "summary.md").write_text(summarize(results, meta))
     return results
 
@@ -281,7 +308,9 @@ def summarize(results: list[TrialResult], meta: dict[str, Any] | None = None) ->
     tasks_all = sum(all(r.passed for r in rs) for rs in by_task.values())
     known = [r.cost_usd for r in results if r.cost_usd is not None]
     cost = f"${sum(known):.4f}" if len(known) == len(results) else "unknown"
-    lines += ["", f"**pass rate {passed}/{total} ({100 * passed / max(total, 1):.0f}%)**  ·  "
+    lo, hi = wilson(passed, total)
+    lines += ["", f"**pass rate {passed}/{total} ({100 * passed / max(total, 1):.0f}%, "
+                  f"95% CI {100 * lo:.0f}-{100 * hi:.0f}%)**  ·  "
                   f"tasks solved at least once (pass@k) {tasks_any}/{len(by_task)}  ·  "
                   f"solved every time (pass^k) {tasks_all}/{len(by_task)}  ·  "
                   f"cost {cost}  ·  time {sum(r.seconds for r in results):.0f}s"]
@@ -300,4 +329,15 @@ def compare(a_dir: str | Path, b_dir: str | Path) -> str:
         lines.append(f"| {name} | {fmt(pa, ra)} | {fmt(pb, rb)} | {change} |")
     tot = lambda d: sum(r.passed for rs in d.values() for r in rs) / max(sum(len(rs) for rs in d.values()), 1)  # noqa: E731
     lines += ["", f"overall: A {100 * tot(a):.0f}%  ->  B {100 * tot(b):.0f}%"]
+    rate = lambda d: {t: sum(r.passed for r in rs) / len(rs) for t, rs in d.items() if rs}  # noqa: E731
+    ra_, rb_ = rate(a), rate(b)
+    shared = sorted(set(ra_) & set(rb_))
+    if shared:
+        delta, lo, hi = paired_bootstrap(ra_, rb_)
+        better, worse, p = sign_test(ra_, rb_)
+        verdict = ("B is better" if lo > 0 else "B is worse" if hi < 0 else
+                   "not distinguishable from noise")
+        lines += [f"paired over {len(shared)} shared tasks: mean change {100 * delta:+.0f} points "
+                  f"(95% CI {100 * lo:+.0f} to {100 * hi:+.0f}) -> {verdict}",
+                  f"tasks better {better}, worse {worse} (sign test p = {p:.2f})"]
     return "\n".join(lines) + "\n"
