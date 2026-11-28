@@ -12,6 +12,7 @@ from harness.agent import Agent, AgentConfig
 from harness.config import load_config
 from harness.dotenv import load_dotenv
 from harness.instructions import load_instructions
+from harness.sessions import SessionStore
 from harness.permissions import PermissionPolicy
 from harness.sensitivity import Level
 from harness.subagents import UsageSink, delegate_tool
@@ -61,7 +62,10 @@ def print_route(provider, level: Level, reason: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="A provider-neutral agent harness.")
-    parser.add_argument("--workspace", default="./sandbox", help="Directory the agent may touch.")
+    parser.add_argument("--workspace", help="Directory the agent may touch (default ./sandbox, or the "
+                        "resumed session's).")
+    parser.add_argument("--resume", metavar="ID", help="Continue a saved session ('last' for the newest).")
+    parser.add_argument("--sessions", action="store_true", help="List saved sessions and exit.")
     parser.add_argument("--config", default="harness.toml", help="Providers, routing and sensitivity rules.")
     parser.add_argument("--env-file", default=".env", help="Load API keys from this file.")
     parser.add_argument("--provider", help="Use this provider id from the config as the default.")
@@ -74,6 +78,14 @@ def main() -> None:
     parser.add_argument("--memory-dir", default=".harness/memory",
                         help="Persistent memory directory ('' to disable).")
     args = parser.parse_args()
+
+    store = SessionStore()
+    if args.sessions:
+        for info in store.list()[:30]:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(info.modified))
+            print(f"{info.id}  {when}  {info.messages:>4} msgs  {info.title}")
+        return
+    resumed = store.load(args.resume) if args.resume else None
 
     load_dotenv(args.env_file)
     try:
@@ -88,7 +100,7 @@ def main() -> None:
         cfg.router.default = args.provider
     floor = Level.parse(args.level) if args.level else cfg.floor
 
-    root = Path(args.workspace)
+    root = Path(args.workspace or (resumed.meta.get("workspace") if resumed else None) or "./sandbox")
     root.mkdir(parents=True, exist_ok=True)
     trace_path = Path("runs") / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 
@@ -109,6 +121,10 @@ def main() -> None:
         tools.register(delegate_tool(cfg.router, read_only_tools, config, sink,
                                      trace_dir=str(trace_path.with_suffix("")), detector=cfg.detector))
 
+    session = store.writer_for(resumed.id) if resumed else store.create(
+        workspace=str(root.resolve()), floor=str(floor),
+        providers=[f"{p.id}:{p.model}" for p in cfg.router.providers])
+
     agent = Agent(
         cfg.router,
         tools,
@@ -120,10 +136,15 @@ def main() -> None:
         on_tool=print_tool,
         on_route=print_route,
         instructions=load_instructions(root),
+        session=session,
     )
+    if resumed:
+        agent.restore(resumed)
     providers = ", ".join(f"{p.id}:{p.model}({p.clearance})" for p in cfg.router.providers)
     print(f"providers: {providers}  default: {cfg.router.default_provider.id}  floor: {floor}")
     print(f"workspace: {root.resolve()}  trace: {trace_path}")
+    print(f"session: {session.id}" + (f" (resumed, {len(agent.transcript)} messages, level={agent.level})"
+                                       if resumed else "") + f"   resume later with --resume {session.id}")
     if agent.system != config.system:
         print("loaded project instructions (AGENTS.md)")
     print("commands: /tokens  /level  Ctrl-D to quit")

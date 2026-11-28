@@ -12,7 +12,7 @@ Another provider renders only the neutral text and tool calls.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Union
 
 from harness.sensitivity import Level
@@ -58,7 +58,82 @@ class ToolResultsMessage:
     level: Level = Level.PUBLIC
 
 
-Message = Union[UserMessage, AssistantMessage, ToolResultsMessage]
+@dataclass
+class CompactionMessage:
+    """Client-side compaction marker, appended (history stays append-only).
+
+    When rendered, everything before `keep_from` is replaced by the original
+    task plus `summary`; messages from `keep_from` on are sent as usual.
+    """
+
+    summary: str
+    keep_from: int
+    level: Level = Level.PUBLIC
+
+
+Message = Union[UserMessage, AssistantMessage, ToolResultsMessage, CompactionMessage]
+
+
+def effective_view(transcript: list[Message]) -> list[Message]:
+    """What a provider should send: applies the latest compaction marker and
+    merges consecutive user messages (some APIs reject them)."""
+    idx = next((i for i in range(len(transcript) - 1, -1, -1)
+                if isinstance(transcript[i], CompactionMessage)), None)
+    if idx is None:
+        msgs = list(transcript)
+    else:
+        c = transcript[idx]
+        first = next((m.text for m in transcript if isinstance(m, UserMessage)), "")
+        head = UserMessage(f"{first}\n\n[The earlier part of this conversation was compacted. "
+                           f"Summary of the work so far:]\n{c.summary}", c.level)
+        msgs = [head] + [m for m in transcript[c.keep_from:idx] + transcript[idx + 1:]
+                         if not isinstance(m, CompactionMessage)]
+    merged: list[Message] = []
+    for m in msgs:
+        if isinstance(m, UserMessage) and merged and isinstance(merged[-1], UserMessage):
+            prev = merged[-1]
+            merged[-1] = UserMessage(prev.text + "\n\n" + m.text, max(prev.level, m.level))
+        else:
+            merged.append(m)
+    return merged
+
+
+# -- serialization (sessions) ----------------------------------------------
+
+def _jsonable(value: Any) -> Any:
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json", exclude_none=True)
+    if isinstance(value, list):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _jsonable(v) for k, v in value.items()}
+    if hasattr(value, "__dict__") and not isinstance(value, type):
+        return {k: _jsonable(v) for k, v in vars(value).items()}
+    return value
+
+
+def message_to_dict(m: Message) -> dict[str, Any]:
+    d = {k: _jsonable(v) for k, v in asdict(m).items()} if not isinstance(m, AssistantMessage) else {
+        "text": m.text, "tool_calls": [asdict(c) for c in m.tool_calls], "raw": _jsonable(m.raw),
+        "raw_provider": m.raw_provider}
+    d["level"] = int(m.level)
+    d["kind"] = type(m).__name__
+    return d
+
+
+def message_from_dict(d: dict[str, Any]) -> Message:
+    d = dict(d)
+    kind, level = d.pop("kind"), Level(d.pop("level", 0))
+    if kind == "UserMessage":
+        return UserMessage(d["text"], level)
+    if kind == "AssistantMessage":
+        calls = [ToolCall(**c) for c in d.get("tool_calls", [])]
+        return AssistantMessage(d["text"], calls, d.get("raw"), d.get("raw_provider"), level)
+    if kind == "ToolResultsMessage":
+        return ToolResultsMessage([ToolResult(**r) for r in d["results"]], level)
+    if kind == "CompactionMessage":
+        return CompactionMessage(d["summary"], d["keep_from"], level)
+    raise ValueError(f"unknown message kind {kind!r}")
 
 
 @dataclass

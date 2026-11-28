@@ -41,6 +41,8 @@ Regexes miss paraphrased secrets, so treat path rules and the session floor as t
 - **Any model.** Claude (with adaptive thinking, effort, prompt caching, compaction and refusal fallbacks), or any OpenAI-compatible chat endpoint with tool calling, including the reasoning stream from local reasoning models.
 - **Coding tools.** `read_file`, `list_dir`, `grep`, `glob`, `edit_file` (exact-string replace that must match once), `write_file` and `run_shell`.
 - **Project instructions.** `~/.harness/AGENTS.md` and `<workspace>/AGENTS.md` go into the system prompt. A nested `AGENTS.md` is added to a tool result the first time a tool touches its directory, so the system prompt (and the prompt cache) never changes mid-session.
+- **Sessions.** Every message is appended to `.harness/sessions/<id>.jsonl` (owner-only permissions, fsync'd), so `--resume last` or `--resume <id>` continues a session, including its sensitivity level. `--sessions` lists them.
+- **Client-side compaction.** For providers without server-side compaction (`context_window` set in the config), the agent asks the current provider for a summary once a request uses 80% of the window. It then appends a compaction marker: history stays append-only, and the summary keeps the conversation's sensitivity level.
 - **Stuck detection.** When the same tool call keeps returning the same result, the model gets a warning, and the run stops if it carries on.
 - **Agent loop.** Handles every `stop_reason` (`tool_use`, `end_turn`, `max_tokens`, `refusal`, `pause_turn`, `compaction`). Parallel tool calls come back as one message. History is append-only, the number of turns is capped, and tool errors are sent back to the model instead of crashing the loop.
 - **Streaming.** Text and reasoning summaries stream live. Tool inputs stream as they are generated, are checked against pydantic schemas on arrival, and a turn is retried if its tool JSON cannot be parsed.
@@ -135,7 +137,8 @@ registry.register(Tool("get_weather", "Get current weather for a city.", Weather
 ```
 src/harness/
   agent.py          provider-neutral agent loop
-  transcript.py     neutral message types
+  transcript.py     neutral message types, compaction view, serialization
+  sessions.py       JSONL session log, resume
   providers/        anthropic.py, openai_compat.py, base.py (Provider protocol)
   router.py         pick a provider cleared for the conversation level
   sensitivity.py    levels and the detector

@@ -16,7 +16,7 @@ from harness.sensitivity import Level
 from harness.tools.base import Tool
 from harness.transcript import (
     END, MAX_TOKENS, PAUSE, REFUSAL, TOOL_USE,
-    AssistantMessage, Message, ToolCall, ToolResultsMessage, Turn, Usage, UserMessage,
+    AssistantMessage, Message, ToolCall, ToolResultsMessage, Turn, Usage, UserMessage, effective_view,
 )
 
 _STOP = {
@@ -61,11 +61,14 @@ class AnthropicProvider:
         self.id = id
         self.model = self.config.model
         self.clearance = clearance
+        self.context_window = 1_000_000
+        # With server-side compaction on, the API compacts; skip the client one.
+        self.server_compaction = self.config.compaction_trigger is not None
 
     # -- rendering ----------------------------------------------------------
     def render(self, transcript: list[Message]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for m in transcript:
+        for m in effective_view(transcript):
             if isinstance(m, UserMessage):
                 out.append({"role": "user", "content": m.text})
             elif isinstance(m, AssistantMessage):

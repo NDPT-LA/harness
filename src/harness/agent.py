@@ -35,7 +35,18 @@ from harness.tools.base import ToolContext, ToolRegistry
 from harness.trace import Trace
 from harness.transcript import (
     END, PAUSE, TOOL_USE,
-    AssistantMessage, Message, ToolResult, ToolResultsMessage, Usage, UserMessage,
+    AssistantMessage, CompactionMessage, Message, ToolResult, ToolResultsMessage, Usage, UserMessage,
+)
+
+if False:  # typing only
+    from harness.sessions import SessionData, SessionWriter
+
+SUMMARY_PROMPT = (
+    "Your context window is nearly full, so the conversation so far will be replaced by a summary. "
+    "Do not call any tools. Write a summary that lets you continue the task without the earlier "
+    "messages: the user's goal and constraints, what you have done (files read or changed, commands "
+    "run and their outcomes), key facts and decisions, errors to avoid repeating, and the exact next "
+    "steps. Be specific (paths, names, values) and concise."
 )
 
 DEFAULT_SYSTEM = (
@@ -67,6 +78,10 @@ class AgentConfig:
     # Stuck detection: the same tool call returning the same result this many
     # times in a row gets a warning; twice this many stops the run.
     stuck_threshold: int = 3
+    # Client-side compaction for providers without a server-side one: compact
+    # when the last request used more than this share of the provider's
+    # context window (providers expose `context_window`; None disables).
+    compact_ratio: float = 0.8
 
 
 @dataclass
@@ -93,6 +108,7 @@ class Agent:
         on_tool: Callable[[str, dict[str, Any], str, bool], None] | None = None,
         on_route: RouteCallback | None = None,
         instructions: list[InstructionFile] | None = None,
+        session: "SessionWriter | None" = None,
     ):
         self.router = provider if isinstance(provider, Router) else Router.single(provider)
         self.tools = tools
@@ -108,6 +124,8 @@ class Agent:
         self._level_reason = f"session floor {self.config.floor}" if self.config.floor else "start"
         self._current: Provider | None = None
         self._repeats: list[str] = []  # signatures of recent (call, result) pairs
+        self.session = session
+        self._last_prompt_tokens = 0
         # Project instructions become part of the (fixed) system prompt, and
         # are classified like any other input.
         self.system = self.config.system + render_instructions(instructions or [])
@@ -123,7 +141,50 @@ class Agent:
             reason = f"{source}: {rules}"
             self.trace.log("sensitivity", old=str(self.level), new=str(level), reason=reason)
             self.level, self._level_reason = level, reason
+            if self.session:
+                self.session.level(level, reason)
         return level
+
+    # -- transcript --------------------------------------------------------
+    def _append(self, m: Message) -> None:
+        """The single place history grows: memory and, if set, the session log."""
+        self.transcript.append(m)
+        if self.session:
+            self.session.message(m)
+
+    def restore(self, data: "SessionData") -> None:
+        """Continue a saved session: its transcript and its (never lower) level."""
+        self.transcript = list(data.transcript)
+        if data.level > self.level:
+            self.level, self._level_reason = data.level, f"resumed session: {data.level_reason}"
+
+    # -- compaction ----------------------------------------------------------
+    def _maybe_compact(self, provider: Provider) -> Usage | None:
+        window = getattr(provider, "context_window", None)
+        if not window or getattr(provider, "server_compaction", False):
+            return None
+        if self._last_prompt_tokens < window * self.config.compact_ratio:
+            return None
+        # Keep the tail the next request needs intact: the last assistant turn
+        # with its tool results, or the newest user message.
+        keep_from = len(self.transcript) - 1
+        if isinstance(self.transcript[-1], ToolResultsMessage) and keep_from > 0:
+            keep_from -= 1
+        probe = self.transcript + [UserMessage(SUMMARY_PROMPT)]
+        tools = list(self.tools.tools.values())
+        turn = provider.complete(self.system, tools, probe, None)
+        summary = turn.text.strip()
+        if not summary:
+            self.trace.log("compaction_failed", provider=provider.id, stop=turn.stop)
+            return turn.usage
+        # The summary is derived from everything so far: it inherits the level.
+        self._append(CompactionMessage(summary, keep_from, self.level))
+        self.trace.log("compaction", provider=provider.id, before_tokens=self._last_prompt_tokens,
+                       summary_chars=len(summary))
+        if self.on_route:  # reuse the status channel the CLI already prints
+            self.on_route(provider, self.level, f"context compacted ({self._last_prompt_tokens:,} tokens)")
+        self._last_prompt_tokens = 0
+        return turn.usage
 
     def _select_provider(self) -> Provider:
         provider = self.router.select(self.level)
@@ -216,7 +277,7 @@ class Agent:
     def run(self, task: str) -> RunResult:
         """Run one user task to completion. Call again to continue the conversation."""
         level = self._classify(task, None, 0, "user task")
-        self.transcript.append(UserMessage(task, level))
+        self._append(UserMessage(task, level))
         self.trace.log("user", content=task, level=str(level))
         usage, cost, cost_known, used = Usage(), 0.0, True, []
         last_text, turns = "", 0
@@ -235,21 +296,30 @@ class Agent:
             if provider.id not in used:
                 used.append(provider.id)
 
+            compact_usage = self._maybe_compact(provider)
+            if compact_usage is not None:
+                usage.add(compact_usage)
+                c = provider.cost(compact_usage)
+                cost_known = cost_known and c is not None
+                cost += c or 0.0
+
             tools = list(self.tools.tools.values())
             turn = provider.complete(self.system, tools, self.transcript, self.on_delta)
             usage.add(turn.usage)
+            u = turn.usage
+            self._last_prompt_tokens = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
             c = provider.cost(turn.usage)
             if c is None:
                 cost_known = False
             else:
                 cost += c
-            self.transcript.append(AssistantMessage(turn.text, turn.tool_calls, turn.raw, provider.id, self.level))
+            self._append(AssistantMessage(turn.text, turn.tool_calls, turn.raw, provider.id, self.level))
             self.trace.log("assistant", provider=provider.id, stop=turn.stop, text=turn.text)
             if turn.text:
                 last_text = turn.text
 
             if turn.stop == TOOL_USE and turn.tool_calls:
-                self.transcript.append(self._run_tools(turn.tool_calls))
+                self._append(self._run_tools(turn.tool_calls))
                 if self.stuck:
                     self.trace.log("stuck", turns=turns)
                     return result("stuck")
@@ -260,7 +330,7 @@ class Agent:
             # off by max_tokens or a refusal are never run - but each still
             # needs a result so the history stays valid.
             if turn.tool_calls:
-                self.transcript.append(ToolResultsMessage([
+                self._append(ToolResultsMessage([
                     ToolResult(c.id, f"Not executed: turn ended with stop_reason={turn.stop}.", True)
                     for c in turn.tool_calls
                 ]))

@@ -17,7 +17,7 @@ from harness.sensitivity import Level
 from harness.tools.base import Tool
 from harness.transcript import (
     END, MAX_TOKENS, REFUSAL, TOOL_USE,
-    AssistantMessage, Message, ToolCall, ToolResultsMessage, Turn, Usage, UserMessage,
+    AssistantMessage, Message, ToolCall, ToolResultsMessage, Turn, Usage, UserMessage, effective_view,
 )
 
 
@@ -38,6 +38,10 @@ class OpenAIConfig:
     # USD per 1M tokens; 0 for local models, None = unknown.
     price_input: float | None = None
     price_output: float | None = None
+    # Context window in tokens. Enables client-side compaction (AgentConfig.
+    # compact_ratio). Note Ollama's own default context can be small: raise it
+    # with OLLAMA_CONTEXT_LENGTH or a Modelfile `num_ctx`, then set this to match.
+    context_window: int | None = None
     # Extra fields for server-specific options (e.g. {"reasoning_effort": "high"}).
     extra_body: dict[str, Any] = field(default_factory=dict)
 
@@ -51,11 +55,13 @@ class OpenAICompatProvider:
         self.id = id
         self.model = config.model
         self.clearance = clearance
+        self.context_window = config.context_window
+        self.server_compaction = False
 
     # -- rendering ----------------------------------------------------------
     def render(self, system: str, transcript: list[Message]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = [{"role": "system", "content": system}]
-        for m in transcript:
+        for m in effective_view(transcript):
             if isinstance(m, UserMessage):
                 out.append({"role": "user", "content": m.text})
             elif isinstance(m, AssistantMessage):
