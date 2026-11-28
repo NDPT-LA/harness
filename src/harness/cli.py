@@ -11,6 +11,8 @@ from typing import Any
 from harness.agent import Agent, AgentConfig
 from harness.config import load_config
 from harness.dotenv import load_dotenv
+from harness.checkpoints import MUTATING_TOOLS, Checkpointer
+from harness.hooks import HookManager
 from harness.instructions import load_instructions
 from harness.sessions import SessionStore
 from harness.permissions import PermissionPolicy
@@ -136,6 +138,14 @@ def main() -> None:
         workspace=str(root.resolve()), floor=str(floor),
         providers=[f"{p.id}:{p.model}" for p in cfg.router.providers])
 
+    hooks = HookManager.from_config(cfg.raw.get("hooks", {}), cwd=root.resolve())
+    hooks.session_id = session.id
+    hooks.on_warning = lambda msg: print(f"\n{DIM}[hook] {msg}{RESET}")
+    checkpointer = None
+    if cfg.raw.get("checkpoints", {}).get("enabled", True):
+        checkpointer = Checkpointer(root)
+        hooks.register("PreToolUse", checkpointer.hook, matcher="|".join(MUTATING_TOOLS), name="checkpoint")
+
     policy = PermissionPolicy.from_config(cfg.raw.get("permissions", {}))
     if args.mode or args.yolo:
         policy.set_mode("yolo" if args.yolo else args.mode)
@@ -152,6 +162,7 @@ def main() -> None:
         on_route=print_route,
         instructions=load_instructions(root),
         session=session,
+        hooks=hooks,
     )
     if resumed:
         agent.restore(resumed)
@@ -162,8 +173,9 @@ def main() -> None:
                                        if resumed else "") + f"   resume later with --resume {session.id}")
     if agent.system != config.system:
         print("loaded project instructions (AGENTS.md)")
-    print(f"mode: {policy.mode}")
-    print("commands: /mode [default|auto-edit|plan|yolo]  /tokens  /level  Ctrl-D to quit")
+    hooks.fire("SessionStart")
+    print(f"mode: {policy.mode}  checkpoints: {'on' if checkpointer else 'off'}")
+    print("commands: /mode [default|auto-edit|plan|yolo]  /checkpoints  /restore N  /tokens  /level  Ctrl-D quits")
     while True:
         try:
             task = input("\nyou> ").strip()
@@ -185,6 +197,29 @@ def main() -> None:
                     print(exc)
             print(f"mode: {policy.mode}")
             continue
+        if task == "/checkpoints":
+            cps = checkpointer.list() if checkpointer else []
+            for cp in cps:
+                print(f"  #{cp.index:<3} {time.strftime('%H:%M:%S', time.localtime(cp.when))}  {cp.label}")
+            print("" if cps else "no checkpoints yet")
+            continue
+        if task.startswith("/restore"):
+            parts = task.split()
+            if not checkpointer or len(parts) != 2 or not parts[1].isdigit():
+                print("usage: /restore N   (see /checkpoints)")
+                continue
+            if input(f"Restore workspace files to checkpoint #{parts[1]}? Current state is saved first. [y/N] "
+                     ).strip().lower() not in {"y", "yes"}:
+                continue
+            try:
+                cp = checkpointer.restore(int(parts[1]))
+            except ValueError as exc:
+                print(exc)
+                continue
+            print(f"restored to: {cp.label}  (undo with /restore 2)")
+            agent.pending_notes.append(f"the user restored the workspace files to the checkpoint "
+                                       f"'{cp.label}'. Files may differ from what you last saw; re-read them.")
+            continue
         if task == "/level":
             print(f"conversation level: {agent.level}")
             continue
@@ -203,7 +238,9 @@ def main() -> None:
             continue
         u = result.usage
         sub_tokens, sub_cost = sink.usage.total - sub_tokens, sink.cost_usd - sub_cost
-        if result.stop_reason == "blocked":
+        if result.stop_reason == "blocked_by_hook":
+            print(f"\n{BOLD}[blocked by hook]{RESET} {result.final_text}")
+        elif result.stop_reason == "blocked":
             print(f"\n{BOLD}[blocked]{RESET} {result.final_text}")
         elif result.stop_reason == "stuck":
             print(f"\n{BOLD}[stuck]{RESET} the agent kept repeating the same call with the same result.")

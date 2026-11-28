@@ -69,3 +69,16 @@ decision = "deny"
 tool = "write_file"
 pattern = "migrations/*"
 decision = "ask"
+
+[checkpoints]
+enabled = true                # snapshot files before edits/commands; /checkpoints, /restore N
+
+# Hooks (Claude Code-style): the event arrives as JSON on stdin; exit 2 blocks
+# with stderr as the reason; stdout is added as context (PostToolUse, UserPromptSubmit).
+# [[hooks.PostToolUse]]
+# matcher = "edit_file|write_file"
+# command = "ruff check --quiet . || true"
+#
+# [[hooks.PreToolUse]]
+# matcher = "run_shell"
+# command = "python3 scripts/check_command.py"

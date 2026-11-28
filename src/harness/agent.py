@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from harness.hooks import HookManager
 from harness.instructions import InstructionFile, render_instructions
 from harness.providers.base import Provider
 from harness.router import NoProviderCleared, Router
@@ -87,7 +88,7 @@ class AgentConfig:
 @dataclass
 class RunResult:
     final_text: str
-    stop_reason: str  # end_turn | max_tokens | refusal | max_turns | blocked | stuck
+    stop_reason: str  # end_turn | max_tokens | refusal | max_turns | blocked | stuck | blocked_by_hook
     turns: int
     usage: Usage
     cost_usd: float | None  # None if any provider's price is unknown
@@ -109,6 +110,7 @@ class Agent:
         on_route: RouteCallback | None = None,
         instructions: list[InstructionFile] | None = None,
         session: "SessionWriter | None" = None,
+        hooks: HookManager | None = None,
     ):
         self.router = provider if isinstance(provider, Router) else Router.single(provider)
         self.tools = tools
@@ -125,7 +127,11 @@ class Agent:
         self._current: Provider | None = None
         self._repeats: list[str] = []  # signatures of recent (call, result) pairs
         self.session = session
+        self.hooks = hooks or HookManager()
         self._last_prompt_tokens = 0
+        # Notes for the model about things that happened outside the loop
+        # (e.g. the user restored a checkpoint); sent with the next task.
+        self.pending_notes: list[str] = []
         # Project instructions become part of the (fixed) system prompt, and
         # are classified like any other input.
         self.system = self.config.system + render_instructions(instructions or [])
@@ -209,7 +215,12 @@ class Agent:
             tool = self.tools.get(call.name)
             verdict = self.approver(call.name, call.input) if tool and tool.requires_approval else True
             if verdict is True:
-                approved.append(call)
+                pre = self.hooks.fire("PreToolUse", tool_name=call.name, tool_input=call.input)
+                if pre.block:
+                    outcomes[call.id] = (f"Blocked by a PreToolUse hook: {pre.reason}", True, 0)
+                    self.trace.log("hook_blocked", name=call.name, reason=pre.reason)
+                else:
+                    approved.append(call)
             else:
                 reason = verdict if isinstance(verdict, str) else (
                     "The user denied this tool call. Ask or try another approach.")
@@ -238,6 +249,12 @@ class Agent:
         results, msg_level = [], Level.PUBLIC
         for call in calls:
             text, is_error, declared = outcomes[call.id]
+            if call.id in {c.id for c in approved}:
+                post = self.hooks.fire("PostToolUse", tool_name=call.name, tool_input=call.input,
+                                       tool_result=text, is_error=is_error)
+                extra = "\n".join(x for x in (post.reason, post.context) if x)
+                if extra:
+                    text += f"\n\n[hook output]\n{extra}"
             path = call.input.get("path") if isinstance(call.input, dict) else None
             path = path if isinstance(path, str) else None
             level = self._classify(text, path, declared, f"{call.name}({path or ''})")
@@ -276,6 +293,15 @@ class Agent:
     # -- the loop ----------------------------------------------------------
     def run(self, task: str) -> RunResult:
         """Run one user task to completion. Call again to continue the conversation."""
+        if self.pending_notes:
+            task = "\n".join(f"[Note: {n}]" for n in self.pending_notes) + "\n\n" + task
+            self.pending_notes = []
+        submit = self.hooks.fire("UserPromptSubmit", prompt=task)
+        if submit.block:
+            self.trace.log("hook_blocked", hook_event="UserPromptSubmit", reason=submit.reason)
+            return RunResult(submit.reason, "blocked_by_hook", 0, Usage(), 0.0, self.level, [])
+        if submit.context:
+            task += f"\n\n{submit.context}"
         level = self._classify(task, None, 0, "user task")
         self._append(UserMessage(task, level))
         self.trace.log("user", content=task, level=str(level))
@@ -283,6 +309,7 @@ class Agent:
         last_text, turns = "", 0
 
         def result(stop: str) -> RunResult:
+            self.hooks.fire("Stop", stop_reason=stop)
             return RunResult(last_text, stop, turns, usage, cost if cost_known else None, self.level, used)
 
         while turns < self.config.max_turns:
