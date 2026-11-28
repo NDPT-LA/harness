@@ -81,7 +81,7 @@ Most harnesses control what an agent may *do*. This one also controls where its 
 - Secret write guard (on by default). The agent may read a key, token or password but cannot copy it into a file, a shell command or an MCP call. It is told to refer to the secret by name instead. The eval caught a model pasting a real API key from `.env` into SETUP.md.
 - Taint tracking. Once the conversation has read untrusted content (files, command output, MCP results), actions that injected instructions usually aim for (network, deletion, installs, MCP tools) require a human, even in `yolo` mode. The decision is made by the harness, not the model.
 - Optional risk self-assessment (`security_risk`) that the model cannot lower on retry.
-- Sandboxes: macOS Seatbelt, Linux bubblewrap, or Docker (`mode = "auto"` picks the native one). Both allow no network by default, restrict writes to the workspace and keep `.git` read-only; Seatbelt also blocks reads of credential directories.
+- Sandboxes: macOS Seatbelt, Linux bubblewrap, or Docker (`mode = "auto"` picks the native one). All three allow no network by default, restrict writes to the workspace and keep `.git` read-only; Seatbelt and bubblewrap also hide credential directories.
 - Egress allowlist (`[sandbox] allow_hosts`). Under Seatbelt, shell commands can reach only listed hosts through the harness's proxy. Any other connection, including one that ignores the proxy settings, is refused by the kernel, and every attempt is logged.
 - Workspace checkpoints in a shadow git repository, with undoable `/restore`.
 

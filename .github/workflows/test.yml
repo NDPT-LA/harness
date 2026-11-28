@@ -27,4 +27,4 @@ jobs:
       - run: uv sync --all-extras
       # Offline suite: scripted fake clients, no model calls. It also checks
       # that every eval task fails untouched and passes with its solution.
-      - run: uv run pytest -q
+      - run: uv run pytest -q -rs
